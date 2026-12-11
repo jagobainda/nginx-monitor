@@ -1,0 +1,235 @@
+use std::time::Duration;
+
+use ureq::http::{Uri, uri::Scheme};
+
+pub const HELP: &str = "\
+A small terminal monitor for nginx stub_status
+
+Usage: nginx-monitor [OPTIONS]
+
+Options:
+      --url URL           stub_status page [default: http://127.0.0.1:8080/nginx_status]
+      --interval SECONDS  time between readings, 0.1 to 3600 [default: 1]
+      --color MODE        auto, truecolor or 256 [default: auto]
+  -h, --help              show this help
+  -V, --version           show the version
+
+Keys:
+  q, Esc, Ctrl+C  quit
+  space           pause
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorChoice {
+    Auto,
+    TrueColor,
+    Ansi256,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Config {
+    pub url: String,
+    pub interval: Duration,
+    pub color: ColorChoice,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Run(Config),
+    Help,
+    Version,
+}
+
+pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut config = Config {
+        url: "http://127.0.0.1:8080/nginx_status".to_string(),
+        interval: Duration::from_secs(1),
+        color: ColorChoice::Auto,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            _ => {}
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, value.to_string()),
+            None => (arg.as_str(), args.next().unwrap_or_default()),
+        };
+        match name {
+            "--url" => config.url = parse_url(value)?,
+            "--interval" => config.interval = parse_interval(&value)?,
+            "--color" => config.color = parse_color(&value)?,
+            _ => return Err("unknown argument, see --help".to_string()),
+        }
+    }
+    Ok(Command::Run(config))
+}
+
+fn parse_url(value: String) -> Result<String, String> {
+    if is_valid_url(&value) {
+        Ok(value)
+    } else {
+        Err("--url must be an http:// URL without credentials".to_string())
+    }
+}
+
+fn is_valid_url(value: &str) -> bool {
+    let Ok(uri) = value.parse::<Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    let has_valid_port = authority.port().is_some() || authority.as_str() == authority.host();
+    uri.scheme() == Some(&Scheme::HTTP)
+        && !authority.host().is_empty()
+        && !authority.as_str().contains('@')
+        && has_valid_port
+}
+
+fn parse_interval(value: &str) -> Result<Duration, String> {
+    match value.parse::<f64>() {
+        Ok(seconds) if (0.1..=3600.0).contains(&seconds) => Ok(Duration::from_secs_f64(seconds)),
+        _ => Err("--interval must be a number of seconds from 0.1 to 3600".to_string()),
+    }
+}
+
+fn parse_color(value: &str) -> Result<ColorChoice, String> {
+    match value {
+        "auto" => Ok(ColorChoice::Auto),
+        "truecolor" => Ok(ColorChoice::TrueColor),
+        "256" => Ok(ColorChoice::Ansi256),
+        _ => Err("--color must be auto, truecolor or 256".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_all(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    fn config(args: &[&str]) -> Config {
+        match parse_all(args) {
+            Ok(Command::Run(config)) => config,
+            other => panic!("{args:?} gave {other:?}"),
+        }
+    }
+
+    #[test]
+    fn uses_defaults_without_arguments() {
+        let expected = Config {
+            url: "http://127.0.0.1:8080/nginx_status".to_string(),
+            interval: Duration::from_secs(1),
+            color: ColorChoice::Auto,
+        };
+
+        assert_eq!(config(&[]), expected);
+    }
+
+    #[test]
+    fn accepts_separate_and_inline_values() {
+        let expected = Config {
+            url: "http://example.com/s?a=b".to_string(),
+            interval: Duration::from_millis(2500),
+            color: ColorChoice::Ansi256,
+        };
+
+        let separate = config(&[
+            "--url",
+            "http://example.com/s?a=b",
+            "--interval",
+            "2.5",
+            "--color",
+            "256",
+        ]);
+        let inline = config(&[
+            "--url=http://example.com/s?a=b",
+            "--interval=2.5",
+            "--color=256",
+        ]);
+
+        assert_eq!(separate, expected);
+        assert_eq!(inline, expected);
+    }
+
+    #[test]
+    fn accepts_every_color() {
+        for (value, color) in [
+            ("auto", ColorChoice::Auto),
+            ("truecolor", ColorChoice::TrueColor),
+            ("256", ColorChoice::Ansi256),
+        ] {
+            assert_eq!(config(&["--color", value]).color, color);
+        }
+    }
+
+    #[test]
+    fn recognizes_help_and_version() {
+        assert_eq!(parse_all(&["--help"]), Ok(Command::Help));
+        assert_eq!(parse_all(&["-h"]), Ok(Command::Help));
+        assert_eq!(parse_all(&["--version"]), Ok(Command::Version));
+        assert_eq!(parse_all(&["--interval", "2", "-V"]), Ok(Command::Version));
+    }
+
+    #[test]
+    fn limits_the_interval() {
+        for (value, milliseconds) in [("0.1", 100), ("3600", 3_600_000)] {
+            assert_eq!(
+                config(&["--interval", value]).interval,
+                Duration::from_millis(milliseconds)
+            );
+        }
+        for value in ["0.09", "3600.1", "0", "-1", "NaN", "inf", "one", ""] {
+            assert!(parse_all(&["--interval", value]).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn accepts_plain_http_urls() {
+        for url in [
+            "http://localhost",
+            "http://localhost:8080/status",
+            "http://[::1]:8080/status",
+            "http://[::1]/status",
+        ] {
+            assert_eq!(config(&["--url", url]).url, url);
+        }
+    }
+
+    #[test]
+    fn rejects_bad_arguments_without_repeating_them() {
+        for args in [
+            &["--secret"][..],
+            &["--secret=secret"],
+            &["secret"],
+            &["--help=secret"],
+            &["--url"],
+            &["--url="],
+            &["--url", "secret"],
+            &["--url", "/secret"],
+            &["--url", "https://secret/"],
+            &["--url", "ftp://secret/"],
+            &["--url", "http://"],
+            &["--url", "http:///secret"],
+            &["--url", "http://:80/secret"],
+            &["--url", "http://secret:99999/"],
+            &["--url", "http://secret:/"],
+            &["--url", "http://user:secret@localhost/"],
+            &["--url", "http://secret@localhost/"],
+            &["--url", "http://localhost/\u{1b}]0;secret\u{7}"],
+            &["--url", "--interval", "2"],
+            &["--interval"],
+            &["--interval", "secret"],
+            &["--color"],
+            &["--color", "secret"],
+        ] {
+            let error = parse_all(args).expect_err(&format!("{args:?}"));
+
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+}
