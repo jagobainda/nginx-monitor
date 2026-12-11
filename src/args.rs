@@ -9,7 +9,7 @@ Usage: nginx-monitor [OPTIONS]
 
 Options:
       --url URL           stub_status page [default: http://127.0.0.1:8080/nginx_status]
-      --interval SECONDS  time between readings, 0.1 to 3600 [default: 1]
+      --interval SECONDS  pause between readings, 0.1 to 3600 [default: 1]
       --color MODE        auto, truecolor or 256 [default: auto]
   -h, --help              show this help
   -V, --version           show the version
@@ -75,6 +75,9 @@ fn parse_url(value: String) -> Result<String, String> {
 }
 
 fn is_valid_url(value: &str) -> bool {
+    if value.contains(char::is_control) {
+        return false;
+    }
     let Ok(uri) = value.parse::<Uri>() else {
         return false;
     };
@@ -220,7 +223,9 @@ mod tests {
             &["--url", "http://secret:/"],
             &["--url", "http://user:secret@localhost/"],
             &["--url", "http://secret@localhost/"],
+            &["--url", "http://user:secret@localhost:8080/"],
             &["--url", "http://localhost/\u{1b}]0;secret\u{7}"],
+            &["--url", "http://localhost/\u{9b}31msecret"],
             &["--url", "--interval", "2"],
             &["--interval"],
             &["--interval", "secret"],
