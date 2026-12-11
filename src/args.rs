@@ -9,6 +9,8 @@ Usage: nginx-monitor [OPTIONS]
 
 Options:
       --url URL           stub_status page [default: http://127.0.0.1:8080/nginx_status]
+      --source SOURCE     where requests are read from, endpoint or file [default: endpoint]
+      --log PATH          log of the file source [default: /var/log/nginx/nginx-monitor.log]
       --interval SECONDS  pause between readings, 0.1 to 3600 [default: 1]
       --color MODE        auto, truecolor or 256 [default: auto]
   -h, --help              show this help
@@ -32,9 +34,17 @@ pub enum ColorChoice {
     Ansi256,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Endpoint,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub url: String,
+    pub log: String,
+    pub source: Source,
     pub interval: Duration,
     pub color: ColorChoice,
 }
@@ -43,6 +53,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             url: "http://127.0.0.1:8080/nginx_status".to_string(),
+            log: "/var/log/nginx/nginx-monitor.log".to_string(),
+            source: Source::Endpoint,
             interval: Duration::from_secs(1),
             color: ColorChoice::Auto,
         }
@@ -53,6 +65,8 @@ impl Config {
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         match name {
             "url" => self.url = parse_url(value)?,
+            "log" => self.log = parse_log(value)?,
+            "source" => self.source = parse_source(value)?,
             "interval" => self.interval = parse_interval(value)?,
             "color" => self.color = parse_color(value)?,
             _ => return Err("unknown argument, see --help".to_string()),
@@ -126,6 +140,22 @@ fn is_valid_url(value: &str) -> bool {
         && has_valid_port
 }
 
+fn parse_log(value: &str) -> Result<String, String> {
+    if value.is_empty() || value.contains(char::is_control) {
+        Err("--log must be a path without control characters".to_string())
+    } else {
+        Ok(value.to_string())
+    }
+}
+
+fn parse_source(value: &str) -> Result<Source, String> {
+    match value {
+        "endpoint" => Ok(Source::Endpoint),
+        "file" => Ok(Source::File),
+        _ => Err("--source must be endpoint or file".to_string()),
+    }
+}
+
 fn parse_interval(value: &str) -> Result<Duration, String> {
     match value.parse::<f64>() {
         Ok(seconds) if (0.1..=3600.0).contains(&seconds) => Ok(Duration::from_secs_f64(seconds)),
@@ -161,6 +191,8 @@ mod tests {
     fn uses_defaults_without_arguments() {
         let expected = Config {
             url: "http://127.0.0.1:8080/nginx_status".to_string(),
+            log: "/var/log/nginx/nginx-monitor.log".to_string(),
+            source: Source::Endpoint,
             interval: Duration::from_secs(1),
             color: ColorChoice::Auto,
         };
@@ -187,7 +219,13 @@ mod tests {
     fn a_bad_value_changes_nothing() {
         let mut config = Config::default();
 
-        for (name, value) in [("interval", "0"), ("color", "red"), ("--interval", "5")] {
+        for (name, value) in [
+            ("interval", "0"),
+            ("color", "red"),
+            ("source", "File"),
+            ("log", ""),
+            ("--interval", "5"),
+        ] {
             assert!(config.set(name, value).is_err(), "{name}");
         }
 
@@ -213,6 +251,8 @@ mod tests {
     fn accepts_separate_and_inline_values() {
         let expected = Config {
             url: "http://example.com/s?a=b".to_string(),
+            log: "requests #1.log".to_string(),
+            source: Source::File,
             interval: Duration::from_millis(2500),
             color: ColorChoice::Ansi256,
         };
@@ -220,6 +260,10 @@ mod tests {
         let separate = config(&[
             "--url",
             "http://example.com/s?a=b",
+            "--log",
+            "requests #1.log",
+            "--source",
+            "file",
             "--interval",
             "2.5",
             "--color",
@@ -227,6 +271,8 @@ mod tests {
         ]);
         let inline = config(&[
             "--url=http://example.com/s?a=b",
+            "--log=requests #1.log",
+            "--source=file",
             "--interval=2.5",
             "--color=256",
         ]);
@@ -243,6 +289,13 @@ mod tests {
             ("256", ColorChoice::Ansi256),
         ] {
             assert_eq!(config(&["--color", value]).color, color);
+        }
+    }
+
+    #[test]
+    fn accepts_every_source() {
+        for (value, source) in [("endpoint", Source::Endpoint), ("file", Source::File)] {
+            assert_eq!(config(&["--source", value]).source, source);
         }
     }
 
@@ -335,6 +388,14 @@ mod tests {
             &["--url", "http://localhost/\u{1b}]0;secret\u{7}"],
             &["--url", "http://localhost/\u{9b}31msecret"],
             &["--url", "--interval", "2"],
+            &["--log"],
+            &["--log="],
+            &["--log", "secret\n"],
+            &["--log", "/secret\u{1b}]0;x\u{7}"],
+            &["--log", "/secret\u{9b}31m"],
+            &["--source"],
+            &["--source", "secret"],
+            &["--source", "File"],
             &["--interval"],
             &["--interval", "secret"],
             &["--color"],

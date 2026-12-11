@@ -6,14 +6,21 @@ use std::{
 
 use ureq::{Agent, Error, http::StatusCode};
 
-use crate::status::Status;
+use crate::{
+    args::{Config, Source},
+    log::Log,
+    metrics::Reading,
+    status::Status,
+};
 
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 
 const BODY_LIMIT: u64 = 4096;
+const SOURCE_DELAY: Duration = Duration::from_millis(100);
 
 pub enum Change {
     Interval(Duration),
+    Source(Source),
 }
 
 pub fn agent(timeout: Duration) -> Agent {
@@ -44,20 +51,26 @@ pub fn fetch(agent: &Agent, url: &str) -> Result<Status, String> {
     Ok(String::from_utf8_lossy(&body).parse()?)
 }
 
-pub fn poll(
-    url: &str,
-    mut interval: Duration,
-    changes: &Receiver<Change>,
-    mut report: impl FnMut(Instant, Result<Status, String>),
-) {
+pub fn poll(config: &Config, changes: &Receiver<Change>, mut report: impl FnMut(Instant, Reading)) {
     let agent = agent(TIMEOUT);
+    let open = |source| (source == Source::File).then(|| Log::new(&config.log));
+    let mut log = open(config.source);
+    let mut interval = config.interval;
     loop {
-        let result = fetch(&agent, url);
+        let status = fetch(&agent, &config.url);
+        let traffic = log.as_mut().map(Log::read);
         let answered_at = Instant::now();
-        report(answered_at, result);
-        while let Some(left) = (answered_at + interval).checked_duration_since(Instant::now()) {
+        report(answered_at, Reading { status, traffic });
+        let mut source_delay = None;
+        while let Some(left) =
+            (answered_at + source_delay.unwrap_or(interval)).checked_duration_since(Instant::now())
+        {
             match changes.recv_timeout(left) {
                 Ok(Change::Interval(changed)) => interval = changed,
+                Ok(Change::Source(source)) => {
+                    log = open(source);
+                    source_delay = Some(SOURCE_DELAY);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }

@@ -4,7 +4,9 @@ use std::{
 };
 
 use nginx_monitor::{
-    metrics::Metrics,
+    args::{Config, Source},
+    log::Traffic,
+    metrics::{Metrics, Reading},
     palette::{ColorMode, Palette},
     status::Status,
     ui::{self, View},
@@ -22,29 +24,51 @@ const FULL_SIZES: [(u16, u16); 7] = [
 ];
 const SMALL_SIZES: [(u16, u16); 3] = [(30, 8), (26, 6), (49, 60)];
 
+const QUIET: Status = Status {
+    active: 1,
+    accepts: 1,
+    handled: 1,
+    requests: 1,
+    reading: 0,
+    writing: 1,
+    waiting: 0,
+};
+
 struct Scene {
     metrics: Metrics,
     now: Instant,
     paused: bool,
-    url: &'static str,
-    interval: Duration,
+    config: Config,
 }
 
 impl Scene {
     fn connecting() -> Self {
+        Self::with(Source::Endpoint)
+    }
+
+    fn file() -> Self {
+        Self::with(Source::File)
+    }
+
+    fn with(source: Source) -> Self {
         Self {
-            metrics: Metrics::default(),
+            metrics: Metrics::new(source),
             now: Instant::now(),
             paused: false,
-            url: "http://127.0.0.1:8080/nginx_status",
-            interval: Duration::from_secs(1),
+            config: Config {
+                source,
+                ..Config::default()
+            },
         }
     }
 
     fn live(requests_per_second: u64, dropped_per_second: u64) -> Self {
-        let mut scene = Self::connecting();
+        Self::connecting().running(requests_per_second, dropped_per_second)
+    }
+
+    fn running(mut self, requests_per_second: u64, dropped_per_second: u64) -> Self {
         for second in 0..400 {
-            scene.read(Status {
+            let status = Status {
                 active: requests_per_second + 1,
                 accepts: 1000 + second * (requests_per_second + dropped_per_second + 1),
                 handled: 1000 + second * (requests_per_second + 1),
@@ -52,19 +76,23 @@ impl Scene {
                 reading: 0,
                 writing: 1,
                 waiting: requests_per_second,
-            });
+            };
+            self = self.read(1, Ok(status), Ok(each(requests_per_second)));
         }
-        scene
+        self
     }
 
     fn peak() -> Self {
-        Self::live(309_000_000, 1_000_000)
+        Self::connecting().at_peak()
     }
 
-    fn maximum() -> Self {
-        let mut scene = Self::connecting();
+    fn at_peak(self) -> Self {
+        self.running(309_000_000, 1_000_000)
+    }
+
+    fn at_maximum(mut self) -> Self {
         for count in [0, u64::MAX] {
-            scene.read(Status {
+            let status = Status {
                 active: count,
                 accepts: count,
                 handled: count / 2,
@@ -72,15 +100,18 @@ impl Scene {
                 reading: count,
                 writing: count,
                 waiting: count,
-            });
+            };
+            self = self.read(1, Ok(status), Ok(each(count)));
         }
-        scene
+        self
     }
 
-    fn down(mut self, error: &str) -> Self {
-        self.now += Duration::from_secs(12);
-        self.metrics.record(self.now, Err(error.to_string()));
-        self
+    fn down(self, error: &str) -> Self {
+        self.read(12, Err(error), Ok(each(0)))
+    }
+
+    fn log_down(self, error: &'static str) -> Self {
+        self.read(12, Ok(QUIET), Err(error))
     }
 
     fn paused(mut self) -> Self {
@@ -88,17 +119,26 @@ impl Scene {
         self
     }
 
-    fn read(&mut self, status: Status) {
-        self.now += Duration::from_secs(1);
-        self.metrics.record(self.now, Ok(status));
+    fn read(
+        mut self,
+        seconds: u64,
+        status: Result<Status, &str>,
+        traffic: Result<Traffic, &'static str>,
+    ) -> Self {
+        self.now += Duration::from_secs(seconds);
+        let reading = Reading {
+            status: status.map_err(str::to_string),
+            traffic: (self.config.source == Source::File).then_some(traffic),
+        };
+        self.metrics.record(self.now, reading);
+        self
     }
 
     fn draw(&self, (width, height): (u16, u16)) -> Buffer {
         let palette = palette();
         let view = View {
+            config: &self.config,
             metrics: &self.metrics,
-            url: self.url,
-            interval: self.interval,
             paused: self.paused,
             now: self.now,
             palette: &palette,
@@ -113,6 +153,13 @@ impl Scene {
     }
 }
 
+fn each(count: u64) -> Traffic {
+    Traffic {
+        requests: count,
+        connections: count,
+    }
+}
+
 fn palette() -> Palette {
     Palette::new(ColorMode::TrueColor)
 }
@@ -123,10 +170,37 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         ("zero", Scene::live(0, 0)),
         ("low", Scene::live(1, 0)),
         ("peak", Scene::peak()),
-        ("maximum", Scene::maximum()),
+        ("maximum", Scene::connecting().at_maximum()),
         ("peak down", Scene::peak().down("not a stub_status page")),
         ("down", Scene::connecting().down("connection refused")),
         ("paused", Scene::live(50, 0).paused()),
+        ("file connecting", Scene::file()),
+        ("file", Scene::file().running(50, 3)),
+        ("file peak", Scene::file().at_peak()),
+        ("file maximum", Scene::file().at_maximum()),
+        (
+            "file without log",
+            Scene::file().log_down("log has another format"),
+        ),
+        (
+            "file that failed",
+            Scene::file()
+                .at_peak()
+                .log_down("log permission denied")
+                .paused(),
+        ),
+        (
+            "file without endpoint",
+            Scene::file().at_peak().down("not a stub_status page"),
+        ),
+        (
+            "file without both",
+            Scene::file().read(
+                1,
+                Err("not a stub_status page"),
+                Err("log has another format"),
+            ),
+        ),
     ]
 }
 
@@ -199,7 +273,7 @@ fn the_interval_is_shortened_where_it_does_not_fit() {
         assert_contains(&scene.text(size), &[expected], expected);
     }
 
-    scene.interval = Duration::from_millis(100);
+    scene.config.interval = Duration::from_millis(100);
     assert_contains(&scene.text((30, 8)), &["─ − 100ms + ╮"], "30x8");
     assert!(!scene.text((26, 6)).contains("100ms"));
 }
@@ -281,12 +355,14 @@ fn accepted_ends_the_first_line_unless_there_is_a_problem() {
         for size in FULL_SIZES.into_iter().chain([(49, 60)]) {
             let row = rows(&scene.draw(size)).swap_remove(1);
             let context = format!("{name} {size:?}: {row}");
+            let problem = scene.metrics.problem();
             let Some((_, accepted)) = row.split_once(" accepted ") else {
-                assert!(scene.metrics.error.is_some(), "{context}");
+                assert!(problem.is_some(), "{context}");
                 continue;
             };
-            assert!(scene.metrics.error.is_none(), "{context}");
+            assert!(problem.is_none(), "{context}");
             let figure = accepted.trim_end_matches(" │");
+            let figure = figure.trim_end_matches(" this session");
             assert!(!figure.is_empty() && !figure.contains(' '), "{context}");
         }
     }
@@ -374,7 +450,8 @@ fn paused_shows_how_to_resume() {
 #[test]
 fn the_url_hides_its_query_and_never_pushes_the_rest_out() {
     let mut scene = Scene::live(50, 0);
-    scene.url = "http://example.com/a/very/long/path/to/the/status/page/of/nginx?token=secret";
+    scene.config.url =
+        "http://example.com/a/very/long/path/to/the/status/page/of/nginx?token=secret".to_string();
 
     assert!(!scene.text((160, 45)).contains("secret"));
 
@@ -449,7 +526,7 @@ fn red_only_means_errors_or_dropped_connections() {
     let error = palette().error;
     for (name, scene) in scenes() {
         let dropped = scene.metrics.dropped.current();
-        let expected = scene.metrics.error.is_some() || dropped > Some(0.0);
+        let expected = scene.metrics.problem().is_some() || dropped > Some(0.0);
         for size in sizes().filter(|size| *size != (26, 6)) {
             assert_eq!(
                 has_color(&scene.draw(size), error),
@@ -496,6 +573,115 @@ fn a_busy_graph_reaches_the_soft_red() {
 }
 
 #[test]
+fn with_a_log_the_header_shows_its_path_and_the_session() {
+    let mut scene = Scene::file().running(50, 0);
+    let session = "accepted 19,950 this session │";
+
+    for (size, expected) in [
+        (
+            (100, 50),
+            ["● LIVE  /var/log/nginx/nginx-monitor.log ", session],
+        ),
+        ((80, 24), ["● LIVE  /var/log/nginx/", session]),
+        ((60, 30), ["● LIVE  /var/", session]),
+        ((50, 24), ["● LIVE ", session]),
+        ((49, 60), ["● LIVE ", session]),
+        ((30, 8), ["● LIVE ", "accepted 19,950 │"]),
+    ] {
+        assert_contains(&scene.text(size), &expected, &format!("{size:?}"));
+    }
+
+    scene.config.log = "/logs/a?b#c.log".to_string();
+    assert_contains(
+        &scene.text((100, 50)),
+        &["● LIVE  /logs/a?b#c.log "],
+        "path",
+    );
+}
+
+#[test]
+fn with_a_log_the_accepted_connections_start_at_zero() {
+    let connecting = Scene::file();
+    let started = Scene::file().read(1, Ok(QUIET), Ok(each(0)));
+
+    for size in FULL_SIZES {
+        let context = format!("{size:?}");
+        let expected = ["● CONNECTING", "accepted – this session │"];
+        assert_contains(&connecting.text(size), &expected, &context);
+        let expected = ["● LIVE", "accepted 0 this session │"];
+        assert_contains(&started.text(size), &expected, &context);
+    }
+}
+
+#[test]
+fn only_with_a_log_the_figures_of_all_nginx_say_so() {
+    for (name, scene) in scenes() {
+        let (panels, total) = match scene.config.source {
+            Source::Endpoint => (0, 0),
+            Source::File => (1, 2),
+        };
+        for size in FULL_SIZES {
+            let text = scene.text(size);
+            let context = format!("{name} {size:?}\n{text}");
+
+            assert_eq!(text.matches("╰ all nginx ─").count(), panels, "{context}");
+            assert_eq!(text.matches("all nginx").count(), total, "{context}");
+        }
+    }
+}
+
+#[test]
+fn with_a_log_large_figures_fit() {
+    let scene = Scene::file().at_peak();
+
+    for size in FULL_SIZES {
+        assert_contains(
+            &scene.text(size),
+            &["309M", "1.0M", "accepted 123,291,000,000 this session │"],
+            &format!("{size:?}"),
+        );
+    }
+}
+
+#[test]
+fn the_problem_of_the_log_is_always_readable() {
+    for error in ["log has another format", "log permission denied"] {
+        let started = Scene::file().running(50, 0).log_down(error);
+        let never = Scene::file().log_down(error).paused();
+
+        for size in sizes() {
+            let context = format!("{error} {size:?}");
+            assert_contains(&started.text(size), &["● DOWN", error], &context);
+            assert_contains(&never.text(size), &["● PAUSED", error], &context);
+        }
+        for size in FULL_SIZES {
+            let expected = [&format!("{error} · "), "12s ago │"];
+            assert_contains(&started.text(size), &expected, &format!("{size:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_log_without_endpoint_is_live_and_shows_the_problem() {
+    for error in ["not a stub_status page", "connection refused", "HTTP 503"] {
+        let scene = Scene::file().running(50, 0).down(error);
+        let prefixed = format!("endpoint: {error}");
+
+        for size in sizes() {
+            let expected = ["● LIVE", error];
+            assert_contains(&scene.text(size), &expected, &format!("{size:?}"));
+        }
+        for size in FULL_SIZES {
+            assert_contains(&scene.text(size), &[&prefixed], &format!("{size:?}"));
+        }
+        for size in [(100, 50), (80, 40), (80, 24)] {
+            let detailed = format!("{prefixed} · last reading 12s ago │");
+            assert_contains(&scene.text(size), &[&detailed], &format!("{size:?}"));
+        }
+    }
+}
+
+#[test]
 fn a_tiny_terminal_says_so() {
     for size in [(20, 5), (25, 40), (100, 5)] {
         let words = Scene::peak().text(size).replace('\n', " ");
@@ -506,13 +692,16 @@ fn a_tiny_terminal_says_so() {
 
 #[test]
 fn no_size_panics() {
-    let scene = &Scene::peak().down("not a stub_status page");
+    let error = "not a stub_status page";
+    let scenes = &[Scene::peak(), Scene::file().at_peak()].map(|scene| scene.down(error));
 
     thread::scope(|scope| {
         for width in 1..=170 {
             scope.spawn(move || {
                 for height in 1..=60 {
-                    scene.draw((width, height));
+                    for scene in scenes {
+                        scene.draw((width, height));
+                    }
                 }
             });
         }

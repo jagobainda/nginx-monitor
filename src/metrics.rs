@@ -3,7 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::status::Status;
+use crate::{args::Source, log::Traffic, status::Status};
+
+pub const ENDPOINT_PREFIX: &str = "endpoint: ";
 
 const HISTORY: usize = 512;
 
@@ -41,14 +43,17 @@ impl Series {
         self.push(Some(value));
     }
 
-    fn add_rate(&mut self, increase: u64, elapsed: Duration) {
-        let seconds = elapsed.as_secs_f64();
-        self.add(increase as f64 / seconds, seconds);
-    }
-
-    fn restart(&mut self) {
-        self.current = None;
-        self.push(None);
+    fn add_rate(&mut self, increase: Option<(u64, Duration)>) {
+        match increase {
+            Some((increase, elapsed)) => {
+                let seconds = elapsed.as_secs_f64();
+                self.add(increase as f64 / seconds, seconds);
+            }
+            None => {
+                self.current = None;
+                self.push(None);
+            }
+        }
     }
 
     fn push(&mut self, sample: Option<f64>) {
@@ -59,11 +64,37 @@ impl Series {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub status: Result<Status, String>,
+    pub traffic: Option<Result<Traffic, &'static str>>,
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct Metrics {
-    pub status: Option<Status>,
+pub struct Feed {
     pub updated_at: Option<Instant>,
     pub error: Option<String>,
+}
+
+impl Feed {
+    fn elapsed(&self, at: Instant) -> Option<Duration> {
+        let elapsed = at.saturating_duration_since(self.updated_at?);
+        (!elapsed.is_zero()).then_some(elapsed)
+    }
+
+    fn update(&mut self, at: Instant) {
+        self.updated_at = Some(at);
+        self.error = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Metrics {
+    source: Source,
+    endpoint: Feed,
+    log: Feed,
+    pub status: Option<Status>,
+    pub accepted: Option<u64>,
     pub requests: Series,
     pub connections: Series,
     pub dropped: Series,
@@ -71,73 +102,124 @@ pub struct Metrics {
 }
 
 struct Increase {
-    requests: u64,
-    connections: u64,
+    traffic: Traffic,
     dropped: u64,
     elapsed: Duration,
 }
 
 impl Metrics {
-    pub fn record(&mut self, at: Instant, result: Result<Status, String>) {
-        match result {
+    pub fn new(source: Source) -> Self {
+        Self {
+            source,
+            endpoint: Feed::default(),
+            log: Feed::default(),
+            status: None,
+            accepted: None,
+            requests: Series::default(),
+            connections: Series::default(),
+            dropped: Series::default(),
+            active: Series::default(),
+        }
+    }
+
+    pub fn feed(&self) -> &Feed {
+        match self.source {
+            Source::Endpoint => &self.endpoint,
+            Source::File => &self.log,
+        }
+    }
+
+    pub fn problem(&self) -> Option<&Feed> {
+        let feeds = [self.feed(), &self.endpoint];
+        feeds.into_iter().find(|feed| feed.error.is_some())
+    }
+
+    pub fn record(&mut self, at: Instant, reading: Reading) {
+        match (self.source, reading.traffic) {
+            (Source::Endpoint, None) => {}
+            (Source::File, Some(Ok(traffic))) => self.record_traffic(at, traffic),
+            (Source::File, Some(Err(error))) => self.record_log_error(error),
+            _ => return,
+        }
+        match reading.status {
             Ok(status) => self.record_status(at, status),
             Err(error) => self.record_error(error),
         }
+    }
+
+    fn record_traffic(&mut self, at: Instant, traffic: Traffic) {
+        self.add_rates(self.log.elapsed(at).map(|elapsed| (traffic, elapsed)));
+        let accepted = self
+            .accepted
+            .map(|sum| sum.saturating_add(traffic.connections));
+        self.accepted = Some(accepted.unwrap_or(0));
+        self.log.update(at);
+    }
+
+    fn record_log_error(&mut self, error: &str) {
+        self.requests.push(None);
+        self.connections.push(None);
+        self.log.error = Some(error.to_string());
+    }
+
+    fn add_rates(&mut self, increase: Option<(Traffic, Duration)>) {
+        self.requests
+            .add_rate(increase.map(|(traffic, elapsed)| (traffic.requests, elapsed)));
+        self.connections
+            .add_rate(increase.map(|(traffic, elapsed)| (traffic.connections, elapsed)));
     }
 
     fn record_status(&mut self, at: Instant, mut status: Status) {
         status.active = status.active.saturating_sub(1);
         status.writing = status.writing.saturating_sub(1);
 
-        match self.increase(at, &status) {
-            Some(increase) => {
-                let elapsed = increase.elapsed;
-                self.requests.add_rate(increase.requests, elapsed);
-                self.connections.add_rate(increase.connections, elapsed);
-                self.dropped.add_rate(increase.dropped, elapsed);
-            }
-            None => {
-                self.requests.restart();
-                self.connections.restart();
-                self.dropped.restart();
-            }
-        }
+        let increase = self.increase(at, &status);
+        let dropped = increase
+            .as_ref()
+            .map(|increase| (increase.dropped, increase.elapsed));
+        self.dropped.add_rate(dropped);
         self.active.add(status.active as f64, 1.0);
+        if self.source == Source::Endpoint {
+            self.add_rates(increase.map(|increase| (increase.traffic, increase.elapsed)));
+            self.accepted = Some(status.accepts);
+        }
 
         self.status = Some(status);
-        self.updated_at = Some(at);
-        self.error = None;
+        self.endpoint.update(at);
     }
 
     fn increase(&self, at: Instant, status: &Status) -> Option<Increase> {
-        if self.error.is_some() {
+        if self.endpoint.error.is_some() {
             return None;
         }
         let previous = self.status?;
-        let elapsed = at.saturating_duration_since(self.updated_at?);
-        if elapsed.is_zero() || status.handled < previous.handled {
+        let elapsed = self.endpoint.elapsed(at)?;
+        if status.handled < previous.handled {
             return None;
         }
         let requests = status.requests.checked_sub(previous.requests)?;
         let connections = status.accepts.checked_sub(previous.accepts)?;
         Some(Increase {
-            requests: requests.saturating_sub(1),
-            connections: connections.saturating_sub(1),
+            traffic: Traffic {
+                requests: requests.saturating_sub(1),
+                connections: connections.saturating_sub(1),
+            },
             dropped: status.dropped().saturating_sub(previous.dropped()),
             elapsed,
         })
     }
 
     fn record_error(&mut self, error: String) {
-        for series in [
-            &mut self.requests,
-            &mut self.connections,
-            &mut self.dropped,
-            &mut self.active,
-        ] {
-            series.push(None);
-        }
-        self.error = Some(error);
+        self.dropped.push(None);
+        self.active.push(None);
+        self.endpoint.error = Some(match self.source {
+            Source::Endpoint => {
+                self.requests.push(None);
+                self.connections.push(None);
+                error
+            }
+            Source::File => format!("{ENDPOINT_PREFIX}{error}"),
+        });
     }
 }
 
@@ -152,20 +234,68 @@ mod tests {
 
     impl Session {
         fn new() -> Self {
+            Self::with(Source::Endpoint)
+        }
+
+        fn with(source: Source) -> Self {
             Self {
-                metrics: Metrics::default(),
+                metrics: Metrics::new(source),
                 now: Instant::now(),
             }
         }
 
-        fn read(&mut self, after_ms: u64, status: Status) {
+        fn record(&mut self, after_ms: u64, reading: Reading) {
             self.now += Duration::from_millis(after_ms);
-            self.metrics.record(self.now, Ok(status));
+            self.metrics.record(self.now, reading);
+        }
+
+        fn read(&mut self, after_ms: u64, status: Status) {
+            self.record(after_ms, from_endpoint(Ok(status)));
         }
 
         fn fail(&mut self, after_ms: u64) {
-            self.now += Duration::from_millis(after_ms);
-            self.metrics.record(self.now, Err("timed out".to_string()));
+            self.record(after_ms, from_endpoint(Err("timed out".to_string())));
+        }
+
+        fn read_both(&mut self, after_ms: u64, status: Status, traffic: Traffic) {
+            self.record(after_ms, from_both(Ok(status), Ok(traffic)));
+        }
+
+        fn fail_endpoint(&mut self, after_ms: u64, traffic: Traffic) {
+            self.record(after_ms, from_both(Err("timed out"), Ok(traffic)));
+        }
+
+        fn fail_log(&mut self, after_ms: u64, status: Status) {
+            self.record(after_ms, from_both(Ok(status), Err("log not found")));
+        }
+
+        fn fail_both(&mut self, after_ms: u64) {
+            self.record(after_ms, from_both(Err("timed out"), Err("log not found")));
+        }
+
+        fn problem(&self) -> Option<&str> {
+            self.metrics.problem()?.error.as_deref()
+        }
+    }
+
+    fn from_endpoint(status: Result<Status, String>) -> Reading {
+        Reading {
+            status,
+            traffic: None,
+        }
+    }
+
+    fn from_both(status: Result<Status, &str>, traffic: Result<Traffic, &'static str>) -> Reading {
+        Reading {
+            status: status.map_err(str::to_string),
+            traffic: Some(traffic),
+        }
+    }
+
+    fn traffic(requests: u64, connections: u64) -> Traffic {
+        Traffic {
+            requests,
+            connections,
         }
     }
 
@@ -187,11 +317,12 @@ mod tests {
 
     #[test]
     fn starts_empty() {
-        let metrics = Metrics::default();
+        let metrics = Metrics::new(Source::Endpoint);
 
         assert_eq!(metrics.status, None);
-        assert_eq!(metrics.updated_at, None);
-        assert_eq!(metrics.error, None);
+        assert_eq!(metrics.accepted, None);
+        assert_eq!(metrics.feed().updated_at, None);
+        assert!(metrics.problem().is_none());
         assert_eq!(metrics.requests.current(), None);
         assert_eq!(metrics.requests.average(), None);
         assert_eq!(metrics.requests.maximum(), None);
@@ -212,7 +343,7 @@ mod tests {
             assert_eq!(history(series), [None]);
         }
         assert_eq!(metrics.active.current(), Some(4.0));
-        assert_eq!(metrics.updated_at, Some(session.now));
+        assert_eq!(metrics.feed().updated_at, Some(session.now));
     }
 
     #[test]
@@ -254,6 +385,7 @@ mod tests {
         assert_eq!(status.active, 4);
         assert_eq!(status.writing, 1);
         assert_eq!(status.accepts, 1);
+        assert_eq!(session.metrics.accepted, Some(1));
         assert_eq!(status.requests, 1);
     }
 
@@ -323,8 +455,8 @@ mod tests {
         session.fail(1000);
 
         let metrics = &session.metrics;
-        assert_eq!(metrics.error.as_deref(), Some("timed out"));
-        assert_eq!(metrics.updated_at, Some(read_at));
+        assert_eq!(session.problem(), Some("timed out"));
+        assert_eq!(metrics.feed().updated_at, Some(read_at));
         assert_eq!(metrics.status.unwrap().requests, 12);
         assert_eq!(metrics.requests.current(), Some(10.0));
         for series in [
@@ -346,7 +478,7 @@ mod tests {
         session.fail(1000);
 
         session.read(1000, counters(900, 900, 9000));
-        assert_eq!(session.metrics.error, None);
+        assert_eq!(session.problem(), None);
         assert_eq!(session.metrics.requests.current(), None);
 
         session.read(1000, counters(901, 901, 9021));
@@ -367,8 +499,8 @@ mod tests {
 
         let metrics = &session.metrics;
         assert_eq!(metrics.status, None);
-        assert_eq!(metrics.updated_at, None);
-        assert_eq!(metrics.error.as_deref(), Some("timed out"));
+        assert_eq!(metrics.feed().updated_at, None);
+        assert_eq!(session.problem(), Some("timed out"));
         assert_eq!(history(&metrics.active), [None]);
     }
 
@@ -453,5 +585,192 @@ mod tests {
         assert_eq!(requests.history().len(), HISTORY);
         assert_eq!(requests.history().next_back(), Some(requests.current()));
         assert!(requests.history().all(|sample| sample.is_some()));
+    }
+
+    #[test]
+    fn the_first_reading_of_a_log_only_sets_a_baseline() {
+        let mut session = Session::with(Source::File);
+
+        session.read_both(0, counters(1000, 900, 5000), traffic(3, 2));
+
+        let metrics = &session.metrics;
+        for series in [&metrics.requests, &metrics.connections, &metrics.dropped] {
+            assert_eq!(history(series), [None]);
+            assert_eq!(series.average(), None);
+        }
+        assert_eq!(metrics.accepted, Some(0));
+        assert_eq!(metrics.active.current(), Some(4.0));
+        assert_eq!(metrics.feed().updated_at, Some(session.now));
+        assert_eq!(session.problem(), None);
+    }
+
+    #[test]
+    fn with_a_log_only_the_status_comes_from_the_endpoint() {
+        let mut session = Session::with(Source::File);
+
+        session.read_both(0, counters(100, 100, 200), traffic(0, 0));
+        session.read_both(2500, counters(111, 106, 226), traffic(50, 5));
+        session.read_both(1000, counters(1, 1, 1), traffic(0, 0));
+        session.read_both(1000, counters(5, 3, 9), traffic(3, 2));
+
+        let metrics = &session.metrics;
+        assert_eq!(
+            history(&metrics.requests),
+            [None, Some(20.0), Some(0.0), Some(3.0)]
+        );
+        assert_eq!(
+            history(&metrics.connections),
+            [None, Some(2.0), Some(0.0), Some(2.0)]
+        );
+        assert_eq!(
+            history(&metrics.dropped),
+            [None, Some(2.0), None, Some(2.0)]
+        );
+        assert_eq!(metrics.active.history().len(), 4);
+        assert_eq!(metrics.accepted, Some(7));
+        assert_eq!(metrics.status.unwrap().accepts, 5);
+    }
+
+    #[test]
+    fn a_failed_log_is_made_up_for_later() {
+        let mut session = Session::with(Source::File);
+        session.read_both(0, counters(1, 1, 1), traffic(0, 0));
+        session.read_both(1000, counters(2, 2, 2), traffic(10, 1));
+        let read_at = session.now;
+
+        session.fail_log(1000, counters(5, 3, 3));
+
+        let metrics = &session.metrics;
+        assert_eq!(session.problem(), Some("log not found"));
+        assert_eq!(metrics.feed().error.as_deref(), Some("log not found"));
+        assert_eq!(metrics.feed().updated_at, Some(read_at));
+        assert_eq!(metrics.requests.current(), Some(10.0));
+        assert_eq!(metrics.accepted, Some(1));
+        assert_eq!(history(&metrics.dropped), [None, Some(0.0), Some(2.0)]);
+        assert_eq!(metrics.active.history().len(), 3);
+
+        session.fail_log(1500, counters(6, 4, 4));
+        session.read_both(1500, counters(7, 5, 5), traffic(80, 8));
+
+        let metrics = &session.metrics;
+        assert_eq!(session.problem(), None);
+        assert_eq!(
+            history(&metrics.requests),
+            [None, Some(10.0), None, None, Some(20.0)]
+        );
+        assert_eq!(
+            history(&metrics.connections),
+            [None, Some(1.0), None, None, Some(2.0)]
+        );
+        assert_eq!(metrics.requests.average(), Some(18.0));
+        assert_eq!(metrics.accepted, Some(9));
+    }
+
+    #[test]
+    fn a_failed_endpoint_does_not_touch_the_log() {
+        let mut session = Session::with(Source::File);
+        session.read_both(0, counters(1, 1, 1), traffic(0, 0));
+        session.read_both(1000, counters(5, 3, 3), traffic(10, 1));
+
+        session.fail_endpoint(1000, traffic(20, 2));
+
+        let metrics = &session.metrics;
+        assert_eq!(session.problem(), Some("endpoint: timed out"));
+        assert_eq!(metrics.feed().error, None);
+        assert_eq!(metrics.feed().updated_at, Some(session.now));
+        assert_eq!(metrics.accepted, Some(3));
+        assert_eq!(metrics.dropped.current(), Some(2.0));
+        assert_eq!(metrics.active.history().next_back(), Some(None));
+
+        session.read_both(1000, counters(9, 4, 9), traffic(30, 3));
+        session.read_both(1000, counters(12, 6, 12), traffic(40, 4));
+
+        let metrics = &session.metrics;
+        assert_eq!(session.problem(), None);
+        assert_eq!(
+            history(&metrics.requests),
+            [None, Some(10.0), Some(20.0), Some(30.0), Some(40.0)]
+        );
+        assert_eq!(
+            history(&metrics.dropped),
+            [None, Some(2.0), None, None, Some(1.0)]
+        );
+    }
+
+    #[test]
+    fn the_problem_of_the_log_comes_first() {
+        let mut session = Session::with(Source::File);
+        session.read_both(0, counters(1, 1, 1), traffic(0, 0));
+
+        session.fail_both(1000);
+        assert_eq!(session.problem(), Some("log not found"));
+
+        session.fail_endpoint(1000, traffic(0, 0));
+        assert_eq!(session.problem(), Some("endpoint: timed out"));
+
+        session.fail_log(1000, counters(1, 1, 1));
+        assert_eq!(session.problem(), Some("log not found"));
+    }
+
+    #[test]
+    fn a_log_failing_from_the_start_has_nothing_accepted() {
+        let mut session = Session::with(Source::File);
+
+        session.fail_log(0, counters(1, 1, 1));
+
+        assert_eq!(session.metrics.accepted, None);
+        assert_eq!(session.metrics.feed().updated_at, None);
+        assert!(session.metrics.status.is_some());
+
+        session.read_both(1000, counters(2, 2, 2), traffic(0, 0));
+        session.read_both(1000, counters(3, 3, 3), traffic(5, 1));
+
+        let metrics = &session.metrics;
+        assert_eq!(history(&metrics.requests), [None, None, Some(5.0)]);
+        assert_eq!(metrics.accepted, Some(1));
+    }
+
+    #[test]
+    fn a_reading_of_another_source_is_ignored() {
+        for (source, reading) in [
+            (Source::File, from_endpoint(Ok(counters(1, 1, 1)))),
+            (Source::File, from_endpoint(Err("timed out".to_string()))),
+            (
+                Source::Endpoint,
+                from_both(Ok(counters(1, 1, 1)), Ok(traffic(1, 1))),
+            ),
+            (
+                Source::Endpoint,
+                from_both(Err("timed out"), Err("log not found")),
+            ),
+        ] {
+            let mut session = Session::with(source);
+
+            session.record(0, reading);
+
+            let metrics = &session.metrics;
+            assert_eq!(metrics.status, None);
+            assert_eq!(metrics.accepted, None);
+            assert_eq!(metrics.feed().updated_at, None);
+            assert_eq!(session.problem(), None);
+            assert_eq!(metrics.requests.history().len(), 0);
+            assert_eq!(metrics.active.history().len(), 0);
+        }
+    }
+
+    #[test]
+    fn the_highest_traffic_does_not_overflow() {
+        let mut session = Session::with(Source::File);
+        let highest = traffic(u64::MAX, u64::MAX);
+
+        for _ in 0..3 {
+            session.read_both(1, counters(1, 1, 1), highest);
+        }
+        session.read_both(0, counters(1, 1, 1), highest);
+
+        let metrics = &session.metrics;
+        assert_eq!(metrics.accepted, Some(u64::MAX));
+        assert_eq!(metrics.requests.current(), None);
+        assert!(metrics.requests.average().unwrap().is_finite());
     }
 }

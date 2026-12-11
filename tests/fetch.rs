@@ -1,7 +1,9 @@
 use std::{
     env,
+    fs::{self, OpenOptions},
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::PathBuf,
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -9,7 +11,10 @@ use std::{
 };
 
 use nginx_monitor::{
+    args::{Config, Source},
     fetch::{Change, agent, fetch, poll},
+    log::Traffic,
+    metrics::Reading,
     status::Status,
 };
 
@@ -28,10 +33,68 @@ const STATUS: Status = Status {
     waiting: 1,
 };
 
-type Reading = (Instant, Result<Status, String>);
-
 const SHORT: Duration = Duration::from_millis(300);
 const LONG: Duration = Duration::from_secs(10);
+const SHORTEST: Duration = Duration::from_millis(100);
+
+struct LogFile(PathBuf);
+
+impl LogFile {
+    fn missing(name: &str) -> Self {
+        Self(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name))
+    }
+
+    fn with(name: &str, content: &str) -> Self {
+        let file = Self::missing(name);
+        fs::write(&file.0, content).unwrap();
+        file
+    }
+
+    fn append(&self, lines: &str) {
+        let mut file = OpenOptions::new().append(true).open(&self.0).unwrap();
+        file.write_all(lines.as_bytes()).unwrap();
+    }
+
+    fn config(&self, url: String, source: Source, interval: Duration) -> Config {
+        Config {
+            log: self.0.to_str().unwrap().to_string(),
+            source,
+            ..endpoint(url, interval)
+        }
+    }
+}
+
+impl Drop for LogFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn endpoint(url: String, interval: Duration) -> Config {
+    Config {
+        url,
+        interval,
+        ..Config::default()
+    }
+}
+
+fn traffic(requests: u64, connections: u64) -> Option<Result<Traffic, &'static str>> {
+    Some(Ok(Traffic {
+        requests,
+        connections,
+    }))
+}
+
+fn total(readings: &Receiver<(Instant, Reading)>, requests: u64) -> Traffic {
+    let mut total = Traffic::default();
+    while total.requests < requests {
+        let (_, reading) = readings.recv_timeout(LONG).unwrap();
+        let traffic = reading.traffic.unwrap().unwrap();
+        total.requests += traffic.requests;
+        total.connections += traffic.connections;
+    }
+    total
+}
 
 fn serve(mut handle: impl FnMut(TcpStream) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -89,12 +152,12 @@ fn serve_pages() -> String {
     })
 }
 
-fn polling(url: String, interval: Duration) -> (Sender<Change>, Receiver<Reading>) {
+fn polling(config: Config) -> (Sender<Change>, Receiver<(Instant, Reading)>) {
     let (change, changes) = mpsc::channel();
     let (sender, readings) = mpsc::channel();
     thread::spawn(move || {
-        poll(&url, interval, &changes, |at, result| {
-            let _ = sender.send((at, result));
+        poll(&config, &changes, |at, reading| {
+            let _ = sender.send((at, reading));
         });
     });
     (change, readings)
@@ -288,7 +351,7 @@ fn polling_waits_a_whole_interval_after_a_slow_answer() {
         let _ = stream.write_all(ok(PAGE).as_bytes());
     });
 
-    let (_change, readings) = polling(url, interval);
+    let (_change, readings) = polling(endpoint(url, interval));
 
     let (slow, _) = readings.recv().unwrap();
     let (next, _) = readings.recv().unwrap();
@@ -308,16 +371,20 @@ fn polling_survives_failures() {
         let _ = stream.write_all(response.as_bytes());
     });
 
-    let (_change, readings) = polling(url, Duration::from_millis(50));
+    let (_change, readings) = polling(endpoint(url, Duration::from_millis(50)));
 
     let (instants, results): (Vec<_>, Vec<_>) = readings.iter().take(3).unzip();
-    assert_eq!(results, [Ok(STATUS), error("HTTP 503"), Ok(STATUS)]);
+    let expected = [Ok(STATUS), error("HTTP 503"), Ok(STATUS)].map(|status| Reading {
+        status,
+        traffic: None,
+    });
+    assert_eq!(results, expected);
     assert!(instants.is_sorted());
 }
 
 #[test]
 fn a_shorter_interval_ends_a_long_wait() {
-    let (change, readings) = polling(serve_pages(), LONG);
+    let (change, readings) = polling(endpoint(serve_pages(), LONG));
     let (first, _) = readings.recv().unwrap();
 
     change.send(Change::Interval(SHORT)).unwrap();
@@ -328,7 +395,7 @@ fn a_shorter_interval_ends_a_long_wait() {
 
 #[test]
 fn a_longer_interval_counts_from_the_last_answer() {
-    let (change, readings) = polling(serve_pages(), SHORT);
+    let (change, readings) = polling(endpoint(serve_pages(), SHORT));
     let (first, _) = readings.recv().unwrap();
 
     change.send(Change::Interval(SHORT * 3)).unwrap();
@@ -339,12 +406,11 @@ fn a_longer_interval_counts_from_the_last_answer() {
 
 #[test]
 fn many_changes_bring_neither_bursts_nor_delays() {
-    let shortest = Duration::from_millis(100);
-    let (change, readings) = polling(serve_pages(), LONG);
+    let (change, readings) = polling(endpoint(serve_pages(), LONG));
     let started = Instant::now();
 
     while started.elapsed() < SHORT * 5 {
-        for interval in [shortest * 2, shortest] {
+        for interval in [SHORTEST * 2, SHORTEST] {
             change.send(Change::Interval(interval)).unwrap();
             thread::sleep(Duration::from_millis(2));
         }
@@ -353,7 +419,116 @@ fn many_changes_bring_neither_bursts_nor_delays() {
     let instants: Vec<_> = readings.try_iter().map(|(at, _)| at).collect();
     assert!(instants.len() >= 3, "{}", instants.len());
     for pair in instants.windows(2) {
-        assert!(pair[1] - pair[0] >= shortest);
+        assert!(pair[1] - pair[0] >= SHORTEST);
+    }
+}
+
+#[test]
+fn polling_reads_the_endpoint_and_the_log() {
+    let file = LogFile::with("both.log", "1.000 1\n1.000 2\n");
+    let config = file.config(serve_pages(), Source::File, SHORTEST);
+    let (_change, readings) = polling(config);
+
+    let (_, first) = readings.recv().unwrap();
+    file.append("1.000 2\n1.000 3\n");
+    file.append("1.000 3\n1.000");
+    file.append(" 4\n");
+    let total = total(&readings, 4);
+
+    assert_eq!(first.status, Ok(STATUS));
+    assert_eq!(first.traffic, traffic(0, 0));
+    assert_eq!(Some(Ok(total)), traffic(4, 3));
+}
+
+#[test]
+fn the_log_is_read_while_the_endpoint_fails() {
+    let url = serve(|mut stream| {
+        read_request(&mut stream);
+        let _ = stream.write_all(b"HTTP/1.1 503 Reason\r\ncontent-length: 0\r\n\r\n");
+    });
+    let file = LogFile::with("alone.log", "");
+    let (_change, readings) = polling(file.config(url, Source::File, SHORTEST));
+
+    let (_, first) = readings.recv().unwrap();
+    file.append("1.000 1\n");
+
+    assert_eq!(first.status, error("HTTP 503"));
+    assert_eq!(first.traffic, traffic(0, 0));
+    assert_eq!(total(&readings, 1).connections, 1);
+}
+
+#[test]
+fn the_endpoint_is_read_while_the_log_is_missing() {
+    let file = LogFile::missing("missing.log");
+    let config = file.config(serve_pages(), Source::File, SHORTEST);
+    let (_change, readings) = polling(config);
+
+    for (_, reading) in readings.iter().take(2) {
+        assert_eq!(reading.status, Ok(STATUS));
+        assert_eq!(reading.traffic, Some(Err("log not found")));
+    }
+}
+
+#[test]
+fn another_source_is_read_soon_and_from_the_start() {
+    let file = LogFile::with("source.log", "1.000 1\n");
+    let config = file.config(serve_pages(), Source::Endpoint, LONG);
+    let (change, readings) = polling(config);
+    let (mut last, reading) = readings.recv().unwrap();
+    assert_eq!(reading.traffic, None);
+
+    for (source, expected) in [
+        (Source::File, traffic(0, 0)),
+        (Source::File, traffic(0, 0)),
+        (Source::Endpoint, None),
+        (Source::File, traffic(0, 0)),
+    ] {
+        file.append("1.000 2\n");
+        change.send(Change::Source(source)).unwrap();
+        change.send(Change::Interval(LONG)).unwrap();
+
+        let (at, reading) = readings.recv_timeout(LONG / 2).unwrap();
+        assert_eq!(reading.status, Ok(STATUS));
+        assert_eq!(reading.traffic, expected);
+        assert!(at - last >= SHORTEST);
+        last = at;
+    }
+}
+
+#[test]
+fn after_a_change_of_source_the_interval_is_the_same() {
+    let file = LogFile::with("interval.log", "");
+    let config = file.config(serve_pages(), Source::Endpoint, LONG);
+    let (change, readings) = polling(config);
+    readings.recv().unwrap();
+
+    change.send(Change::Source(Source::File)).unwrap();
+
+    let (changed, _) = readings.recv_timeout(LONG / 2).unwrap();
+    assert!(readings.recv_timeout(SHORT * 2).is_err());
+    change.send(Change::Interval(SHORT * 3)).unwrap();
+    let (next, _) = readings.recv_timeout(LONG / 2).unwrap();
+    assert!(next - changed >= SHORT * 3);
+}
+
+#[test]
+fn many_changes_of_source_bring_neither_bursts_nor_delays() {
+    let file = LogFile::with("many.log", "");
+    let config = file.config(serve_pages(), Source::Endpoint, LONG);
+    let (change, readings) = polling(config);
+    let started = Instant::now();
+
+    while started.elapsed() < SHORT * 5 {
+        for source in [Source::File, Source::Endpoint] {
+            change.send(Change::Source(source)).unwrap();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    let instants: Vec<_> = readings.try_iter().map(|(at, _)| at).collect();
+    assert!(instants.len() >= 3, "{}", instants.len());
+    for pair in instants.windows(2) {
+        assert!(pair[1] - pair[0] >= SHORTEST);
     }
 }
 
@@ -363,7 +538,8 @@ fn polling_ends_when_nobody_can_change_it() {
     drop(change);
     let mut readings = 0;
 
-    poll(&serve_pages(), LONG, &changes, |_, _| readings += 1);
+    let config = endpoint(serve_pages(), LONG);
+    poll(&config, &changes, |_, _| readings += 1);
 
     assert_eq!(readings, 1);
 }

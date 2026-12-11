@@ -70,7 +70,8 @@ Compact leaves out the rows of the hidden sections.
 - **new connections/s**: current, average and maximum; dropped per second and
   dropped in total.
 - With the `file` source, the connections panel and the dropped connections
-  carry `all nginx`, because they still come from the endpoint.
+  carry `all nginx`, because they still come from the endpoint. Compact has no
+  room for it.
 
 A value that is not known yet is `–`, never `0`. Rates below 100 always have one
 decimal.

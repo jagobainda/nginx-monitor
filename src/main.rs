@@ -13,9 +13,8 @@ use nginx_monitor::{
     args::{self, Command, Config},
     config,
     fetch::{self, Change},
-    metrics::Metrics,
+    metrics::{Metrics, Reading},
     palette::{self, Palette},
-    status::Status,
     ui::{self, View},
 };
 use ratatui::{
@@ -33,7 +32,7 @@ const ESCAPE_DELAY: Duration = Duration::from_millis(100);
 const EXIT_DEADLINE: Duration = Duration::from_millis(500);
 
 enum Message {
-    Reading(Instant, Result<Status, String>),
+    Reading(Instant, Reading),
     Input(io::Result<Event>),
 }
 
@@ -129,7 +128,7 @@ fn run(
 ) -> io::Result<()> {
     let palette = Palette::new(palette::detect(config.color, variable));
     let (messages, changes) = listen(&config);
-    let mut metrics = Metrics::default();
+    let mut metrics = Metrics::new(config.source);
     let mut frozen: Option<(Metrics, Instant)> = None;
     let mut escape = Escape::default();
     loop {
@@ -138,9 +137,8 @@ fn run(
             None => (&metrics, Instant::now()),
         };
         let view = View {
+            config: &config,
             metrics: metrics_shown,
-            url: &config.url,
-            interval: config.interval,
             paused: frozen.is_some(),
             now,
             palette: &palette,
@@ -151,7 +149,7 @@ fn run(
         let first = messages.recv_timeout(wait).ok();
         for message in first.into_iter().chain(messages.try_iter()) {
             match message {
-                Message::Reading(at, result) => metrics.record(at, result),
+                Message::Reading(at, reading) => metrics.record(at, reading),
                 Message::Input(event) => {
                     let Some((code, modifiers)) = key(&event?) else {
                         continue;
@@ -203,11 +201,11 @@ fn key(event: &Event) -> Option<(KeyCode, KeyModifiers)> {
 fn listen(config: &Config) -> (Receiver<Message>, Sender<Change>) {
     let (sender, messages) = mpsc::channel();
     let (change, changes) = mpsc::channel();
-    let (url, interval) = (config.url.clone(), config.interval);
+    let config = config.clone();
     let readings = sender.clone();
     thread::spawn(move || {
-        fetch::poll(&url, interval, &changes, |at, result| {
-            let _ = readings.send(Message::Reading(at, result));
+        fetch::poll(&config, &changes, |at, reading| {
+            let _ = readings.send(Message::Reading(at, reading));
         })
     });
     thread::spawn(move || {

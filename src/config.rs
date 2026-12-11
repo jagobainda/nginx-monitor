@@ -6,7 +6,7 @@ use std::{
 
 use crate::args::Config;
 
-const NAMES: [&str; 1] = ["interval"];
+const NAMES: [&str; 2] = ["interval", "source"];
 const LIMIT: u64 = 64 * 1024;
 
 pub fn path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -88,6 +88,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::args::Source;
 
     struct Fixture {
         root: PathBuf,
@@ -229,11 +230,25 @@ mod tests {
             " interval = 5 \n",
             "interval=2\ninterval=5\n",
             "interval=5\ninterval=0\ninterval=secret\ninterval\n=\n\n",
-            "url=http://example.com/\ncolor=256\ninterval=5\n",
+            "source=secret\ninterval=5\nsource\nsource=\n",
+            "url=http://example.com/\nlog=secret\ncolor=256\ninterval=5\n",
             "Interval=2\n--interval=2\n\u{1b}]0;x\u{7}\ninterval=5\n",
         ] {
             assert_eq!(Fixture::with(content).loaded(), every(5), "{content:?}");
         }
+    }
+
+    #[test]
+    fn the_source_is_loaded() {
+        let fixture = Fixture::with("source=file\ninterval=5\n");
+
+        assert_eq!(
+            fixture.loaded(),
+            Config {
+                source: Source::File,
+                ..every(5)
+            }
+        );
     }
 
     #[test]

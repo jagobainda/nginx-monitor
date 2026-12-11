@@ -12,8 +12,9 @@ use ratatui::{
 };
 
 use crate::{
+    args::{Config, Source},
     graph,
-    metrics::{Metrics, Series},
+    metrics::{ENDPOINT_PREFIX, Metrics, Series},
     palette::Palette,
 };
 
@@ -22,9 +23,8 @@ use Constraint::{Fill, Length};
 const NARROW: u16 = 66;
 
 pub struct View<'a> {
+    pub config: &'a Config,
     pub metrics: &'a Metrics,
-    pub url: &'a str,
-    pub interval: Duration,
     pub paused: bool,
     pub now: Instant,
     pub palette: &'a Palette,
@@ -117,13 +117,16 @@ fn header(frame: &mut Frame, area: Rect, view: &View) {
     let notes = problems(view, area.width).unwrap_or_else(|| accepted(view));
     let note = fitting(notes, room);
     let room = usize::from(room).saturating_sub(note.width() + 2);
-    let shown = view.url.split(['?', '#']).next().unwrap_or_default();
-    let url = match shown.chars().count() {
+    let shown = match view.config.source {
+        Source::Endpoint => view.config.url.split(['?', '#']).next().unwrap_or_default(),
+        Source::File => &view.config.log,
+    };
+    let shown = match shown.chars().count() {
         length if length <= room => shown.to_string(),
         _ if room < 8 => String::new(),
         _ => shown.chars().take(room - 1).chain(['…']).collect(),
     };
-    let left = Line::from(vec![state, Span::raw("  "), label(url, palette)]);
+    let left = Line::from(vec![state, Span::raw("  "), label(shown, palette)]);
     frame.render_widget(left, inner);
     frame.render_widget(note.right_aligned(), inner);
 }
@@ -132,9 +135,9 @@ fn state(view: &View) -> Span<'static> {
     let palette = view.palette;
     let (text, color) = if view.paused {
         ("● PAUSED", palette.paused)
-    } else if view.metrics.error.is_some() {
+    } else if view.metrics.feed().error.is_some() {
         ("● DOWN", palette.error)
-    } else if view.metrics.status.is_some() {
+    } else if view.metrics.feed().updated_at.is_some() {
         ("● LIVE", palette.live)
     } else {
         ("● CONNECTING", palette.requests)
@@ -142,18 +145,27 @@ fn state(view: &View) -> Span<'static> {
     bold(text, color)
 }
 
-fn accepted(view: &View) -> [Line<'static>; 2] {
+fn accepted(view: &View) -> Vec<Line<'static>> {
     let palette = view.palette;
-    let accepted = view.metrics.status.map(|status| status.accepts);
+    let accepted = view.metrics.accepted;
     let exact = accepted.map_or_else(unknown, grouped);
     let rounded = short(accepted.map(|accepted| accepted as f64));
-    [exact, rounded]
-        .map(|figure| Line::from(vec![label("accepted ", palette), strong(figure, palette)]))
+    let [exact, rounded] = [exact, rounded]
+        .map(|figure| Line::from(vec![label("accepted ", palette), strong(figure, palette)]));
+    match view.config.source {
+        Source::Endpoint => vec![exact, rounded],
+        Source::File => {
+            let mut session = exact.clone();
+            session.push_span(label(" this session", palette));
+            vec![session, exact, rounded]
+        }
+    }
 }
 
-fn problems(view: &View, width: u16) -> Option<[Line<'static>; 2]> {
-    let error = view.metrics.error.as_ref()?;
-    let detail = match view.metrics.updated_at {
+fn problems(view: &View, width: u16) -> Option<Vec<Line<'static>>> {
+    let feed = view.metrics.problem()?;
+    let error = feed.error.as_deref()?;
+    let detail = match feed.updated_at {
         Some(at) => {
             let reading = if width < NARROW { "" } else { "last reading " };
             let age = age(view.now.saturating_duration_since(at));
@@ -161,17 +173,18 @@ fn problems(view: &View, width: u16) -> Option<[Line<'static>; 2]> {
         }
         None => " · no reading yet".to_string(),
     };
-    let problem = Span::styled(error.clone(), view.palette.error);
-    let detail = label(detail, view.palette);
-    Some([
-        Line::from(vec![problem.clone(), detail]),
-        Line::from(problem),
-    ])
+    let shortened = error.strip_prefix(ENDPOINT_PREFIX).unwrap_or(error);
+    let [problem, shortened] = [error, shortened]
+        .map(|text| Line::from(Span::styled(text.to_string(), view.palette.error)));
+    let mut detailed = problem.clone();
+    detailed.push_span(label(detail, view.palette));
+    Some(vec![detailed, problem, shortened])
 }
 
 fn requests(frame: &mut Frame, area: Rect, view: &View) {
     GraphPanel {
         title: "requests/s",
+        scope: "",
         accent: view.palette.requests,
         series: &view.metrics.requests,
         format: rate,
@@ -185,6 +198,7 @@ fn connections(frame: &mut Frame, area: Rect, view: &View) {
     let (palette, accent) = (view.palette, view.palette.connections);
     let (foot, top) = GraphPanel {
         title: "connections",
+        scope: scope(view),
         accent,
         series: &view.metrics.active,
         format: short,
@@ -212,13 +226,19 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
     let (palette, metrics) = (view.palette, view.metrics);
     let (foot, _) = GraphPanel {
         title: "new connections/s",
+        scope: "",
         accent: palette.new_connections,
         series: &metrics.connections,
         format: rate,
         head: 1,
-        foot: if is_roomy(area) { 3 } else { 1 },
+        foot: match view.config.source {
+            _ if is_roomy(area) => 3,
+            Source::Endpoint => 1,
+            Source::File => 2,
+        },
     }
     .draw(frame, area, palette);
+    frame.render_widget(label(scope(view).trim(), palette), foot);
 
     let per_second = metrics.dropped.current();
     let total = metrics.status.map(|status| status.dropped() as f64);
@@ -231,6 +251,7 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
             frame.render_widget(Line::from(figure).right_aligned(), row);
         }
     } else {
+        let [_, foot] = Layout::vertical([Fill(1), Length(1)]).areas(foot);
         let per_second = Line::from(vec![label("dropped/s ", palette), per_second]);
         let totals = ["dropped total ", "total "]
             .map(|name| Line::from(vec![label(name, palette), total.clone()]));
@@ -242,6 +263,7 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
 
 struct GraphPanel<'a> {
     title: &'static str,
+    scope: &'static str,
     accent: Color,
     series: &'a Series,
     format: Format,
@@ -252,6 +274,7 @@ struct GraphPanel<'a> {
 impl GraphPanel<'_> {
     fn draw(&self, frame: &mut Frame, area: Rect, palette: &Palette) -> (Rect, f64) {
         let block = panel(self.title, self.accent, self.accent);
+        let block = block.title_bottom(label(self.scope, palette));
         let inner = block.inner(area);
         let visible = usize::from(inner.width) * 2;
         let samples: Vec<_> = self.series.history().rev().take(visible).collect();
@@ -295,6 +318,13 @@ fn figures(frame: &mut Frame, area: Rect, series: &Series, format: Format, palet
     frame.render_widget(Paragraph::new(statistics).right_aligned(), area);
 }
 
+fn scope(view: &View) -> &'static str {
+    match view.config.source {
+        Source::Endpoint => "",
+        Source::File => " all nginx ",
+    }
+}
+
 fn states(view: &View) -> [(&'static str, Option<f64>); 3] {
     let status = view.metrics.status;
     [
@@ -325,7 +355,7 @@ fn interval(view: &View) -> [Line<'static>; 2] {
         Line::from(vec![
             sign(" − "),
             label(every, palette),
-            strong(format!("{:?}", view.interval), palette),
+            strong(format!("{:?}", view.config.interval), palette),
             sign(" + "),
         ])
     })
@@ -333,7 +363,7 @@ fn interval(view: &View) -> [Line<'static>; 2] {
 
 fn main_panel(view: &View, width: u16) -> Block<'static> {
     let palette = view.palette;
-    let border = match view.metrics.error {
+    let border = match view.metrics.problem() {
         Some(_) => palette.error,
         None => palette.border,
     };
