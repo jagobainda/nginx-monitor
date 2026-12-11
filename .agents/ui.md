@@ -50,8 +50,8 @@ between the header and the footer, in the same order:
 
 Compact leaves out the rows of the hidden sections.
 
-When the log has no requests in progress, their section is hidden as well. If
-no other is visible, requests/s is shown.
+When the log counts requests at their end, the section of those in progress is
+hidden as well. If no other is visible, requests/s is shown.
 
 ## Content
 

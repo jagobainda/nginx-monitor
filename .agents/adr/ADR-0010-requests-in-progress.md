@@ -31,7 +31,8 @@ In progress are the requests that have started and not ended.
   line it shows `0`.
 - When the session begins, the last 4 MiB of the log are read to find what is
   already in progress. Nothing in them counts as a request, a connection or a
-  finished request.
+  finished request. The same is done, forgetting what was in progress, when the
+  log grows too fast to be read.
 - The figure is taken at each reading, as with the active connections, so its
   maximum may miss a peak between two readings.
 

@@ -115,7 +115,8 @@ map $request_filename $nginx_monitor_log {
 access_log /var/log/nginx/nginx-monitor.log nginx_monitor if=$nginx_monitor_log;
 ```
 
-In each `server` that serves them, the `if` before anything else:
+In each `server` that serves them, put this, with the `if` before anything
+else:
 
 ```nginx
 if ($uri = /_nginx_monitor_start) { break; }
@@ -128,7 +129,7 @@ location = /_nginx_monitor_start {
 }
 ```
 
-And in each `location` that serves them:
+And in each `location` that serves them, this:
 
 ```nginx
 set $nginx_monitor_now $nginx_monitor_log;
@@ -143,7 +144,7 @@ Then check it and reload nginx as above. Some details matter:
   replace the default log.
 - An `access_log` inside a `server` or a `location` replaces the inherited ones,
   so repeat the last line of the `http` block next to each one that serves those
-  paths or their `error_page`, and in the place of each `access_log off`. Without
+  paths or their `error_page`, and in place of each `access_log off`. Without
   it requests start and never end.
 - The `set` must be in the `location` that serves the file, and repeated in the
   ones nested in it: it decides with the path of the request before the `mirror`
