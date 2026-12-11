@@ -15,10 +15,6 @@ impl Status {
     pub fn dropped(&self) -> u64 {
         self.accepts.saturating_sub(self.handled)
     }
-
-    pub fn requests_per_connection(&self) -> Option<f64> {
-        (self.handled > 0).then(|| self.requests as f64 / self.handled as f64)
-    }
 }
 
 impl FromStr for Status {
@@ -126,21 +122,5 @@ mod tests {
 
         assert_eq!(STATUS.dropped(), 8);
         assert_eq!(more_handled.dropped(), 0);
-    }
-
-    #[test]
-    fn computes_requests_per_connection() {
-        let busy = Status {
-            handled: 4,
-            requests: 10,
-            ..STATUS
-        };
-        let unused = Status {
-            handled: 0,
-            ..STATUS
-        };
-
-        assert_eq!(busy.requests_per_connection(), Some(2.5));
-        assert_eq!(unused.requests_per_connection(), None);
     }
 }

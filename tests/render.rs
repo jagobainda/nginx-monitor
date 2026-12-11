@@ -162,15 +162,10 @@ fn full_layouts_show_everything() {
                     " requests/s ",
                     " connections ",
                     " new connections/s ",
-                    " totals ",
                     "reading ",
                     "writing ",
                     "waiting ",
                     "dropped/s ",
-                    "accepted ",
-                    "handled ",
-                    "requests ",
-                    "req/conn ",
                     "q quit",
                     "space ",
                 ],
@@ -217,7 +212,7 @@ fn every_box_is_closed() {
                 }
                 boxes += 1;
             }
-            let expected = if FULL_SIZES.contains(&size) { 5 } else { 1 };
+            let expected = if FULL_SIZES.contains(&size) { 4 } else { 1 };
             assert_eq!(boxes, expected, "{name} {size:?}");
         }
     }
@@ -240,19 +235,51 @@ fn large_figures_fit() {
 
     assert_contains(
         &scene.text((100, 50)),
-        &["123,690,001,399", "max 309M", "scale 309M", "399M"],
-        "wide totals",
+        &["max 309M", "scale 309M", "399M"],
+        "wide figures",
     );
     for size in FULL_SIZES {
         let context = format!("{size:?}");
         let text = scene.text(size);
-        assert_contains(&text, &["309M", "1.0M"], &context);
-        assert!(
-            ["handled 123,291,001,399", "handled 123G"]
-                .iter()
-                .any(|handled| text.contains(handled)),
-            "{context}\n{text}"
-        );
+        assert_contains(&text, &["309M", "1.0M", "123,690,001,399"], &context);
+    }
+}
+
+#[test]
+fn accepted_ends_the_first_line_unless_there_is_a_problem() {
+    for (name, scene) in scenes() {
+        for size in FULL_SIZES.into_iter().chain([(49, 60)]) {
+            let row = rows(&scene.draw(size)).swap_remove(1);
+            let context = format!("{name} {size:?}: {row}");
+            let Some((_, accepted)) = row.split_once(" accepted ") else {
+                assert!(scene.metrics.error.is_some(), "{context}");
+                continue;
+            };
+            assert!(scene.metrics.error.is_none(), "{context}");
+            let figure = accepted.trim_end_matches(" │");
+            assert!(!figure.is_empty() && !figure.contains(' '), "{context}");
+        }
+    }
+}
+
+#[test]
+fn accepted_is_shortened_where_it_does_not_fit() {
+    let scene = Scene::peak();
+
+    assert_contains(&scene.text((30, 8)), &["● LIVE", "accepted 124G │"], "30x8");
+    assert!(!scene.paused().text((26, 6)).contains("accepted"));
+}
+
+#[test]
+fn there_are_no_totals() {
+    for (name, scene) in scenes() {
+        for size in sizes() {
+            let text = scene.text(size);
+
+            for word in ["totals", "handled", "req/conn", "requests "] {
+                assert!(!text.contains(word), "{name} {size:?}: {word:?} in\n{text}");
+            }
+        }
     }
 }
 
@@ -295,11 +322,7 @@ fn down_from_the_start_says_there_is_no_reading() {
     for size in FULL_SIZES {
         assert_contains(
             &scene.text(size),
-            &[
-                "● DOWN",
-                "connection refused · no reading yet",
-                "accepted –",
-            ],
+            &["● DOWN", "connection refused · no reading yet"],
             &format!("{size:?}"),
         );
     }
@@ -319,11 +342,17 @@ fn paused_shows_how_to_resume() {
 }
 
 #[test]
-fn the_url_hides_its_query_and_never_pushes_the_problem_out() {
+fn the_url_hides_its_query_and_never_pushes_the_rest_out() {
     let mut scene = Scene::live(50, 0);
     scene.url = "http://example.com/a/very/long/path/to/the/status/page/of/nginx?token=secret";
 
     assert!(!scene.text((160, 45)).contains("secret"));
+
+    assert_contains(
+        &scene.text((80, 40)),
+        &["● LIVE  http://", "…", "accepted 21,349 │"],
+        "long url",
+    );
 
     let scene = scene.down("not a stub_status page");
     assert_contains(

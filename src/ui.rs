@@ -5,7 +5,7 @@ use std::{
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Flex, Layout, Margin, Rect},
+    layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Padding, Paragraph, Wrap},
@@ -43,11 +43,8 @@ pub fn draw(frame: &mut Frame, view: &View) {
         return compact(frame, view);
     }
 
-    let totals_height = if width < NARROW { 4 } else { 3 };
-    let [top, middle, bottom, footer] =
-        Layout::vertical([Length(3), Fill(1), Length(totals_height), Length(1)]).areas(area);
+    let [top, middle, footer] = Layout::vertical([Length(3), Fill(1), Length(1)]).areas(area);
     header(frame, top, view);
-    totals(frame, bottom, view);
     frame.render_widget(keys(view), footer.inner(Margin::new(1, 0)));
 
     let ratio = f32::from(width) / f32::from(height);
@@ -76,9 +73,12 @@ fn compact(frame: &mut Frame, view: &View) {
     let inner = block.inner(frame.area());
     frame.render_widget(block, frame.area());
 
-    let mut lines = vec![Line::from(state(view))];
-    if metrics.error.is_some() {
-        lines.push(fitting(problems(view, inner.width), inner.width));
+    let state = state(view);
+    let room = inner.width.saturating_sub(state.width() as u16 + 2);
+    let mut lines = vec![Line::from(state)];
+    match problems(view, inner.width) {
+        Some(problems) => lines.push(fitting(problems, inner.width)),
+        None => frame.render_widget(fitting(accepted(view), room).right_aligned(), inner),
     }
     let labeled = |name, value, color| {
         let label = label(format!("{name:<11}"), palette);
@@ -97,8 +97,7 @@ fn compact(frame: &mut Frame, view: &View) {
         line.extend(fitting(statistics(series, format, palette), room));
         lines.push(line);
     }
-    let requests = metrics.status.map(|status| status.requests as f64);
-    for (name, value) in [("requests", requests)].into_iter().chain(states(view)) {
+    for (name, value) in states(view) {
         lines.push(labeled(name, short(value), palette.text));
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -113,8 +112,9 @@ fn header(frame: &mut Frame, area: Rect, view: &View) {
 
     let state = state(view);
     let room = inner.width.saturating_sub(state.width() as u16 + 2);
-    let problem = fitting(problems(view, area.width), room);
-    let room = usize::from(room).saturating_sub(problem.width() + 2);
+    let notes = problems(view, area.width).unwrap_or_else(|| accepted(view));
+    let note = fitting(notes, room);
+    let room = usize::from(room).saturating_sub(note.width() + 2);
     let shown = view.url.split(['?', '#']).next().unwrap_or_default();
     let url = match shown.chars().count() {
         length if length <= room => shown.to_string(),
@@ -123,7 +123,7 @@ fn header(frame: &mut Frame, area: Rect, view: &View) {
     };
     let left = Line::from(vec![state, Span::raw("  "), label(url, palette)]);
     frame.render_widget(left, inner);
-    frame.render_widget(problem.right_aligned(), inner);
+    frame.render_widget(note.right_aligned(), inner);
 }
 
 fn state(view: &View) -> Span<'static> {
@@ -140,10 +140,17 @@ fn state(view: &View) -> Span<'static> {
     bold(text, color)
 }
 
-fn problems(view: &View, width: u16) -> Vec<Line<'static>> {
-    let Some(error) = &view.metrics.error else {
-        return Vec::new();
-    };
+fn accepted(view: &View) -> [Line<'static>; 2] {
+    let palette = view.palette;
+    let accepted = view.metrics.status.map(|status| status.accepts);
+    let exact = accepted.map_or_else(unknown, grouped);
+    let rounded = short(accepted.map(|accepted| accepted as f64));
+    [exact, rounded]
+        .map(|figure| Line::from(vec![label("accepted ", palette), strong(figure, palette)]))
+}
+
+fn problems(view: &View, width: u16) -> Option<[Line<'static>; 2]> {
+    let error = view.metrics.error.as_ref()?;
     let detail = match view.metrics.updated_at {
         Some(at) => {
             let reading = if width < NARROW { "" } else { "last reading " };
@@ -154,10 +161,10 @@ fn problems(view: &View, width: u16) -> Vec<Line<'static>> {
     };
     let problem = Span::styled(error.clone(), view.palette.error);
     let detail = label(detail, view.palette);
-    vec![
+    Some([
         Line::from(vec![problem.clone(), detail]),
         Line::from(problem),
-    ]
+    ])
 }
 
 fn requests(frame: &mut Frame, area: Rect, view: &View) {
@@ -293,46 +300,6 @@ fn states(view: &View) -> [(&'static str, Option<f64>); 3] {
         ("writing", status.map(|status| status.writing as f64)),
         ("waiting", status.map(|status| status.waiting as f64)),
     ]
-}
-
-fn totals(frame: &mut Frame, area: Rect, view: &View) {
-    let palette = view.palette;
-    let block = panel("totals", palette.totals, palette.totals);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let status = view.metrics.status;
-    let ratio = status.and_then(|status| status.requests_per_connection());
-    let items = |format: fn(u64) -> String| {
-        [
-            ("accepted ", status.map(|status| format(status.accepts))),
-            ("handled ", status.map(|status| format(status.handled))),
-            ("requests ", status.map(|status| format(status.requests))),
-            ("req/conn ", ratio.map(|ratio| short(Some(ratio)))),
-        ]
-        .map(|(name, value)| {
-            let value = value.unwrap_or_else(unknown);
-            Line::from(vec![label(name, palette), strong(value, palette)])
-        })
-    };
-    let per_row = if inner.height < 2 { 4 } else { 2 };
-    let fits = |row: &[Line]| {
-        let width: usize = row.iter().map(|item| item.width() + 2).sum();
-        width <= usize::from(inner.width) + 2
-    };
-    let mut shown = items(grouped);
-    if !shown.chunks(per_row).all(fits) {
-        shown = items(|value| short(Some(value as f64)));
-    }
-    for (items, row) in shown.chunks(per_row).zip(inner.rows()) {
-        let widths = items.iter().map(|item| Length(item.width() as u16));
-        let cells = Layout::horizontal(widths)
-            .flex(Flex::SpaceBetween)
-            .split(row);
-        for (item, cell) in items.iter().zip(cells.iter()) {
-            frame.render_widget(item, *cell);
-        }
-    }
 }
 
 fn keys(view: &View) -> Line<'static> {
