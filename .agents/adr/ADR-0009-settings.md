@@ -22,8 +22,9 @@ and `%APPDATA%` on Windows. The order is defaults, file and command line.
 - A change rewrites only its own line, so what the command line set for one run
   is not saved by accident.
 - The new content goes to a temporary file that then replaces the old one, so
-  an interrupted write loses nothing. A file that cannot be read as a small
-  text is left alone.
+  an interrupted write loses nothing. The temporary file is always a new one,
+  so a link in its place is never followed. A file that cannot be read as a
+  small text is left alone.
 - A failed save never stops the program; the menu shows it.
 
 ## Alternatives

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -56,7 +56,8 @@ pub fn save(path: &Path, name: &str, value: &str) -> io::Result<()> {
         fs::create_dir_all(directory)?;
     }
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, lines.join("\n") + "\n")?;
+    let _ = fs::remove_file(&temporary);
+    File::create_new(&temporary)?.write_all((lines.join("\n") + "\n").as_bytes())?;
     fs::rename(temporary, path)
 }
 
@@ -320,6 +321,15 @@ mod tests {
         assert_eq!(fixture.loaded(), every(5));
         assert_eq!(fixture.files(), 1);
         fs::set_permissions(&fixture.path, writable).unwrap();
+    }
+
+    #[test]
+    fn what_takes_the_place_of_the_temporary_file_is_not_written() {
+        let fixture = Fixture::with("interval=5\n");
+        fs::create_dir(fixture.path.with_extension("tmp")).unwrap();
+
+        assert!(fixture.save("2").is_err());
+        assert_eq!(fixture.loaded(), every(5));
     }
 
     #[test]
