@@ -17,15 +17,17 @@ changes it: the answer already counts the monitor's own connection and request.
 - A rate is the increase divided by the time measured between the arrival of
   two consecutive valid readings.
 - The interval is the pause between an answer and the next request, so a
-  reading never spans less than one interval. Subtracting the time of the
-  request would divide the increase after a slow answer by almost nothing.
+  reading never spans less than one interval. Changing it moves the next
+  request to the last answer plus the new interval, however often it changes.
+  Subtracting the time of the request would divide the increase after a slow
+  answer by almost nothing.
 - The first reading only sets a baseline. A failed poll or a counter going
   backwards discards it, because it is unknown how many own requests nginx
   counted or nginx has restarted. The next reading sets a new one.
 - The average weighs each rate by its duration. The maximum is the highest
   rate between two readings. The active average is the mean of its readings.
 - A failed poll leaves a gap in the graphs and keeps the last valid figures.
-- Totals are shown as nginx reports them, since nginx started.
+- Accepted connections are shown as nginx reports them, since nginx started.
 - Pausing freezes a copy of the state; polling goes on, so nothing is lost.
 
 ## Alternatives

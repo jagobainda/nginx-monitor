@@ -14,8 +14,13 @@ sequence may block it until the next key.
 ## Decision
 
 Plain structs owned by the main thread, plus a fetch thread and an input thread
-that send messages through one channel. The crate is a library with a thin
-binary. There are no traits and no locks.
+that send messages through one channel. The fetch thread waits on a second
+channel instead of sleeping, so a new interval or source applies at once. The
+crate is a library with a thin binary. There are no traits and no locks.
+
+`Esc` acts after 100 ms without another key. crossterm reports a lone `Esc`
+when the bytes of an arrow arrive split, as may happen over SSH, and that would
+quit the program.
 
 ## Alternatives
 
