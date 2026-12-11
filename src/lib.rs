@@ -1,4 +1,6 @@
 pub mod args;
 pub mod fetch;
+pub mod graph;
 pub mod metrics;
+pub mod palette;
 pub mod status;
