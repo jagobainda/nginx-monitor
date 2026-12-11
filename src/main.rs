@@ -510,6 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_source_changes_every_panel() {
+        let palette = Palette::new(ColorMode::TrueColor);
+        let (mut app, _changes) = app();
+        let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
+
+        for (shown, hidden) in [
+            (
+                ["nginx-monitor · file", "in progress"],
+                [" connections ", "dropped"],
+            ),
+            (
+                ["nginx-monitor · endpoint", " connections "],
+                ["in progress", "this session"],
+            ),
+        ] {
+            app.metrics.record(Instant::now(), reading());
+            let _ = press(&mut app, &TO_SOURCE);
+            let _ = press(&mut app, &[SPACE, MENU]);
+            terminal.draw(|frame| app.draw(frame, &palette)).unwrap();
+
+            let screen = terminal.backend().to_string();
+            assert!(shown.iter().all(|text| screen.contains(text)), "{screen}");
+            assert!(!hidden.iter().any(|text| screen.contains(text)), "{screen}");
+        }
+    }
+
+    #[test]
     fn the_interval_changes_with_the_menu_open_and_in_pause() {
         let (mut app, changes) = app();
 

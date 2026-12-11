@@ -92,7 +92,7 @@ impl Menu {
     ) -> Line<'static> {
         let (before, name, color) = match item {
             Item::Section(section) => {
-                let (name, accent) = identity(section, palette);
+                let (name, accent) = identity(section, config.source, palette);
                 if config.sections.shows(section) {
                     (Span::styled("● ", accent), name, palette.text)
                 } else {

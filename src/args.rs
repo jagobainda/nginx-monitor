@@ -3,7 +3,7 @@ use std::time::Duration;
 use ureq::http::{Uri, uri::Scheme};
 
 pub const HELP: &str = "\
-A small terminal monitor for nginx stub_status
+A small terminal monitor for nginx
 
 Usage: nginx-monitor [OPTIONS]
 

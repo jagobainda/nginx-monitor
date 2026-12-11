@@ -7,7 +7,7 @@ use nginx_monitor::{
     args::{
         Config,
         Section::{self, Connections, NewConnections, Requests},
-        Sections, Source,
+        Sections, Source, format_source,
     },
     log::Traffic,
     menu::Menu,
@@ -146,6 +146,14 @@ impl Scene {
         self.record(12, reading)
     }
 
+    fn counted_at_the_end(self) -> Self {
+        let traffic = Traffic {
+            in_progress: None,
+            ..each(50)
+        };
+        self.record(1, Reading::File(Ok(traffic)))
+    }
+
     fn paused(mut self) -> Self {
         self.paused = true;
         self
@@ -159,6 +167,30 @@ impl Scene {
             }
         }
         self
+    }
+
+    fn painted(&self) -> Vec<Section> {
+        let sections = [Requests, Connections, NewConnections].into_iter();
+        let painted = sections.filter(|section| {
+            let is_unknown = *section == Connections && self.metrics.counted_at_the_end;
+            self.config.sections.shows(*section) && !is_unknown
+        });
+        let painted: Vec<_> = painted.collect();
+        if painted.is_empty() {
+            return vec![Requests];
+        }
+        painted
+    }
+
+    fn titles(&self) -> Vec<&'static str> {
+        let painted = self.painted().into_iter();
+        painted
+            .map(|section| title(section, self.config.source))
+            .collect()
+    }
+
+    fn header(&self) -> String {
+        format!("nginx-monitor · {}", format_source(self.config.source))
     }
 
     fn read(self, status: Status, traffic: Traffic) -> Self {
@@ -252,6 +284,14 @@ fn scenes() -> Vec<(&'static str, Scene)> {
                 .down("log permission denied")
                 .paused(),
         ),
+        (
+            "file counted at the end",
+            Scene::file().at_peak().counted_at_the_end(),
+        ),
+        (
+            "file counted at the end that failed",
+            Scene::file().counted_at_the_end().down("log not found"),
+        ),
     ]
 }
 
@@ -328,29 +368,31 @@ fn menu_lines(buffer: &Buffer) -> Vec<String> {
     lines.collect()
 }
 
-fn menu_rows(visible: &[Section], selected: usize, source: &str) -> [String; 4] {
+fn menu_rows(visible: &[Section], selected: usize, source: Source, prefix: &str) -> [String; 4] {
     let names = [Requests, Connections, NewConnections].map(|section| {
         let dot = if visible.contains(&section) {
             "●"
         } else {
             "○"
         };
-        format!("{dot} {}", title(section))
+        format!("{dot} {}", title(section, source))
     });
     let [requests, connections, new_connections] = names;
     let mut item = 0;
-    [requests, connections, new_connections, source.to_string()].map(|row| {
+    let source = format!("{prefix}{}", format_source(source));
+    [requests, connections, new_connections, source].map(|row| {
         let marker = if item == selected { "›" } else { " " };
         item += 1;
         format!(" {marker} {row}")
     })
 }
 
-fn title(section: Section) -> &'static str {
-    match section {
-        Requests => "requests/s",
-        Connections => "connections",
-        NewConnections => "new connections/s",
+fn title(section: Section, source: Source) -> &'static str {
+    match (section, source) {
+        (Requests, _) => "requests/s",
+        (Connections, Source::Endpoint) => "connections",
+        (Connections, Source::File) => "in progress",
+        (NewConnections, _) => "new connections/s",
     }
 }
 
@@ -373,11 +415,8 @@ fn full_layouts_show_everything() {
             assert_contains(
                 &text,
                 &[
-                    " nginx-monitor ",
+                    &format!("╭ {} ─", scene.header()),
                     " − every 1s + ",
-                    " requests/s ",
-                    " connections ",
-                    " new connections/s ",
                     "q quit",
                     "space ",
                     "m settings",
@@ -385,6 +424,9 @@ fn full_layouts_show_everything() {
                 ],
                 &context,
             );
+            for title in scene.titles() {
+                assert_contains(&text, &[&format!("╭ {title} ─")], &context);
+            }
             let is_endpoint = scene.config.source == Source::Endpoint;
             for word in ["│ reading ", "│ writing ", "│ waiting ", "dropped/s "] {
                 assert_eq!(
@@ -400,10 +442,15 @@ fn full_layouts_show_everything() {
 #[test]
 fn compact_layouts_show_the_figures() {
     for (name, scene) in scenes() {
+        let second = match scene.painted()[1] {
+            Connections if scene.config.source == Source::Endpoint => "active ",
+            Connections => "progress ",
+            _ => "new conn/s ",
+        };
         for size in SMALL_SIZES {
             assert_contains(
                 &scene.text(size),
-                &["● ", "requests/s ", "active ", "q quit", "space "],
+                &["● ", "requests/s ", second, "q quit", "space "],
                 &format!("{name} {size:?}"),
             );
         }
@@ -419,8 +466,35 @@ fn the_interval_is_shortened_where_it_does_not_fit() {
     }
 
     scene.config.interval = Duration::from_millis(100);
-    assert_contains(&scene.text((30, 8)), &["─ − 100ms + ╮"], "30x8");
-    assert!(!scene.text((26, 6)).contains("100ms"));
+    for (size, expected) in [((30, 8), "─ − every 100ms + ╮"), ((26, 6), "─ − 100ms + ╮")]
+    {
+        assert_contains(&scene.text(size), &[expected], expected);
+    }
+
+    scene.config.interval = Duration::from_nanos(123_456_789);
+    assert_contains(&scene.text((30, 8)), &["╭ endpoint ────"], "30x8");
+    assert!(!scene.text((30, 8)).contains('−'));
+}
+
+#[test]
+fn the_header_names_the_source_and_always_leaves_room_for_the_interval() {
+    for mut scene in [Scene::connecting(), Scene::file()] {
+        let (full, source) = (scene.header(), format_source(scene.config.source));
+        for seconds in [0.1, 0.2, 1.0, 1800.0, 3600.0] {
+            scene.config.interval = Duration::from_secs_f64(seconds);
+            let short = format!(" − {:?} + ╮", scene.config.interval);
+            for (width, height) in (26..=100).flat_map(|width| [(width, 6), (width, 24)]) {
+                let top = rows(&scene.draw((width, height))).swap_remove(0);
+
+                let needed = [&full, &short].map(|text| text.chars().count());
+                let is_full = needed[0] + needed[1] + 4 <= usize::from(width);
+                let title = if is_full { &full } else { source };
+                let context = format!("{width}x{height}: {top}");
+                assert!(top.starts_with(&format!("╭ {title} ─")), "{context}");
+                assert!(top.ends_with(short.trim_start_matches(" −")), "{context}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -446,9 +520,13 @@ fn closed_boxes_fill_the_window_with_the_visible_sections_in_order() {
                 let context = format!("{name} {size:?} {visible:?}");
                 let buffer = scene.draw(size);
                 let is_full = FULL_SIZES.contains(&size);
-                let mut titles = vec!["nginx-monitor"];
+                let header = match size {
+                    (26 | 30, _) => format_source(scene.config.source).to_string(),
+                    _ => scene.header(),
+                };
+                let mut titles = vec![header.as_str()];
                 if is_full {
-                    titles.extend(visible.iter().map(|section| title(*section)));
+                    titles.extend(scene.titles());
                 }
 
                 let boxes = boxes(&buffer, &context);
@@ -473,10 +551,12 @@ fn closed_boxes_fill_the_window_with_the_visible_sections_in_order() {
 
 #[test]
 fn two_sections_share_the_space_equally() {
-    for visible in &COMBINATIONS[1..4] {
-        let scene = Scene::peak().showing(visible);
+    let scenes = COMBINATIONS[1..4]
+        .iter()
+        .map(|visible| Scene::peak().showing(visible));
+    for scene in scenes.chain([Scene::file().counted_at_the_end()]) {
         for size in FULL_SIZES {
-            let context = format!("{size:?} {visible:?}");
+            let context = format!("{size:?} {:?}", scene.titles());
             let areas = boxes(&scene.draw(size), &context);
             let [_, first, second] = areas[..] else {
                 panic!("{context}: {areas:?}");
@@ -507,8 +587,10 @@ fn compact_layouts_leave_out_the_rows_of_the_hidden_sections() {
             let is_endpoint = scene.config.source == Source::Endpoint;
             for (label, section, is_known) in [
                 ("requests/s", Requests, true),
-                ("active", Connections, true),
+                ("active", Connections, is_endpoint),
+                ("progress", Connections, !is_endpoint),
                 ("new", NewConnections, true),
+                ("finished", Connections, !is_endpoint),
                 ("dropped/s", NewConnections, is_endpoint),
                 ("reading", Connections, is_endpoint),
                 ("writing", Connections, is_endpoint),
@@ -516,7 +598,7 @@ fn compact_layouts_leave_out_the_rows_of_the_hidden_sections() {
             ] {
                 assert_eq!(
                     shown.iter().any(|shown| shown == label),
-                    is_known && visible.contains(&section),
+                    is_known && scene.painted().contains(&section),
                     "{name} {visible:?}: {label} in {shown:?}"
                 );
             }
@@ -845,6 +927,64 @@ fn with_a_log_large_figures_fit() {
 }
 
 #[test]
+fn only_a_log_shows_what_has_finished() {
+    let figure = |scene: &Scene, size| {
+        let text = scene.text(size);
+        let (before, _) = text.split_once(" finished ╯")?;
+        before.rsplit(' ').next().map(str::to_string)
+    };
+    let running = Scene::file().running(50, 0);
+    let maximum = Scene::file().at_maximum();
+
+    for size in FULL_SIZES {
+        let expected = match size {
+            (100, 50) | (160, 45) | (50, 60) => "18,446,744,073,709,551,615",
+            _ => "18.4E",
+        };
+        assert_eq!(
+            figure(&running, size).as_deref(),
+            Some("19,950"),
+            "{size:?}"
+        );
+        assert_eq!(
+            figure(&maximum, size).as_deref(),
+            Some(expected),
+            "{size:?}"
+        );
+        assert_eq!(figure(&Scene::file(), size), None, "{size:?}");
+    }
+    assert_contains(&maximum.text((30, 8)), &["│ finished   18.4E  "], "30x8");
+    assert!(!maximum.text((26, 6)).contains("finished"));
+    for size in sizes() {
+        assert!(
+            !Scene::live(50, 0).text(size).contains("finished"),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn a_log_without_starts_says_that_it_counts_at_the_end() {
+    for (name, mut scene) in scenes() {
+        for visible in COMBINATIONS {
+            scene = scene.showing(visible);
+            let (panels, rows) = match scene.metrics.counted_at_the_end {
+                true => (scene.painted().len(), 1),
+                false => (0, 0),
+            };
+            for size in FULL_SIZES {
+                let count = scene.text(size).matches("─ counted at the end ╯").count();
+                assert_eq!(count, panels, "{name} {size:?} {visible:?}");
+            }
+            for size in [(30, 8), (49, 60)] {
+                let count = scene.text(size).matches("│ counted at the end ").count();
+                assert_eq!(count, rows, "{name} {size:?} {visible:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_problem_of_the_log_is_always_readable() {
     for error in ["log has another format", "log permission denied"] {
         let started = Scene::file().running(50, 0).down(error);
@@ -866,12 +1006,14 @@ fn the_problem_of_the_log_is_always_readable() {
 fn the_menu_is_read_whole_over_the_monitor() {
     for (combination, visible) in COMBINATIONS.into_iter().enumerate() {
         let selected = combination % 4;
-        let (scene, source) = match combination % 2 {
-            0 => (Scene::file().at_peak(), "file"),
-            _ => (Scene::live(50, 3).paused(), "endpoint"),
+        let scene = match combination % 3 {
+            0 => Scene::file().at_peak(),
+            1 => Scene::live(50, 3).paused(),
+            _ => Scene::file().counted_at_the_end(),
         };
         let scene = scene.showing(visible);
-        let [requests, connections, new_connections, source] = menu_rows(visible, selected, source);
+        let [requests, connections, new_connections, source] =
+            menu_rows(visible, selected, scene.config.source, "");
         let expected = [
             " sections",
             &requests,
@@ -914,7 +1056,7 @@ fn a_small_menu_leaves_out_the_headings_and_the_help() {
 
             assert_eq!(
                 menu_lines(&buffer),
-                menu_rows(visible, selected, "source file"),
+                menu_rows(visible, selected, Source::File, "source "),
                 "{size:?} {visible:?}"
             );
         }
@@ -1033,7 +1175,12 @@ fn a_tiny_terminal_says_so() {
 #[test]
 fn no_size_panics() {
     let error = "not a stub_status page";
-    let scenes = &[Scene::peak(), Scene::file().at_peak()].map(|scene| scene.down(error));
+    let scenes = &[
+        Scene::peak(),
+        Scene::file().at_peak(),
+        Scene::file().at_peak().counted_at_the_end(),
+    ]
+    .map(|scene| scene.down(error));
     let partial = &[1, 2, 3, 4, 5, 6].map(|combination| {
         let scene = Scene::file().at_peak().down(error);
         scene.showing(COMBINATIONS[combination])

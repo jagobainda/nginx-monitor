@@ -12,7 +12,7 @@ use ratatui::{
 };
 
 use crate::{
-    args::{Config, Section, Source},
+    args::{Config, Section, Source, format_source},
     graph,
     metrics::{Metrics, Series},
     palette::Palette,
@@ -57,10 +57,7 @@ pub fn draw(frame: &mut Frame, view: &View) {
     let footer = footer.inner(Margin::new(1, 0));
     frame.render_widget(keys(view, footer.width), footer);
 
-    let sections = view.config.sections;
-    let visible = PANELS
-        .iter()
-        .filter(|(section, _)| sections.shows(*section));
+    let visible = PANELS.iter().filter(|(section, _)| shows(view, *section));
     let areas = panel_areas(area, middle, visible.clone().count());
     for ((_, panel), area) in visible.zip(areas) {
         panel(frame, area, view);
@@ -71,11 +68,28 @@ pub(crate) fn is_too_small(window: Rect) -> bool {
     window.width < 26 || window.height < 6
 }
 
-pub(crate) fn identity(section: Section, palette: &Palette) -> (&'static str, Color) {
+pub(crate) fn identity(
+    section: Section,
+    source: Source,
+    palette: &Palette,
+) -> (&'static str, Color) {
+    match (section, source) {
+        (Requests, _) => ("requests/s", palette.requests),
+        (Connections, Source::Endpoint) => ("connections", palette.connections),
+        (Connections, Source::File) => ("in progress", palette.connections),
+        (NewConnections, _) => ("new connections/s", palette.new_connections),
+    }
+}
+
+fn shows(view: &View, section: Section) -> bool {
+    let sections = view.config.sections;
+    let counted_at_the_end = view.metrics.counted_at_the_end;
     match section {
-        Requests => ("requests/s", palette.requests),
-        Connections => ("connections", palette.connections),
-        NewConnections => ("new connections/s", palette.new_connections),
+        Requests if counted_at_the_end => {
+            sections.shows(Requests) || !sections.shows(NewConnections)
+        }
+        Connections if counted_at_the_end => false,
+        _ => sections.shows(section),
     }
 }
 
@@ -99,7 +113,7 @@ fn panel_areas(window: Rect, middle: Rect, count: usize) -> Vec<Rect> {
 }
 
 fn compact(frame: &mut Frame, view: &View) {
-    let (palette, metrics, sections) = (view.palette, view.metrics, view.config.sections);
+    let (palette, metrics) = (view.palette, view.metrics);
     let area = frame.area();
     let block = main_panel(view, area.width);
     let block = block.title_bottom(keys(view, area.width - 2).centered());
@@ -118,10 +132,11 @@ fn compact(frame: &mut Frame, view: &View) {
         Line::from(vec![label, bold(format!("{value:<6}"), color)])
     };
     let is_endpoint = view.config.source == Source::Endpoint;
+    let active = if is_endpoint { "active" } else { "progress" };
     let text = palette.text;
     let mut rows: Vec<(_, _, _, Format, _)> = vec![
         (Requests, "requests/s", &metrics.requests, rate, text),
-        (Connections, "active", &metrics.active, short, text),
+        (Connections, active, &metrics.active, short, text),
         (
             NewConnections,
             "new conn/s",
@@ -137,16 +152,22 @@ fn compact(frame: &mut Frame, view: &View) {
     }
     let rows = rows
         .into_iter()
-        .filter(|(section, ..)| sections.shows(*section));
+        .filter(|(section, ..)| shows(view, *section));
     for (_, name, series, format, color) in rows {
         let mut line = labeled(name, format(series.current()), color);
         let room = inner.width.saturating_sub(line.width() as u16);
         line.extend(fitting(statistics(series, format, palette), room));
         lines.push(line);
     }
-    if is_endpoint && sections.shows(Connections) {
-        for (name, value) in states(view) {
-            lines.push(labeled(name, short(value), palette.text));
+    if metrics.counted_at_the_end {
+        lines.push(Line::from(label("counted at the end", palette)));
+    } else if shows(view, Connections) {
+        let details = match view.config.source {
+            Source::Endpoint => states(view).to_vec(),
+            Source::File => vec![("finished", metrics.finished.map(|total| total as f64))],
+        };
+        for (name, value) in details {
+            lines.push(labeled(name, short(value), text));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -193,10 +214,7 @@ fn state(view: &View) -> Span<'static> {
 
 fn accepted(view: &View) -> Vec<Line<'static>> {
     let palette = view.palette;
-    let accepted = view.metrics.accepted;
-    let exact = accepted.map_or_else(unknown, grouped);
-    let rounded = short(accepted.map(|accepted| accepted as f64));
-    let [exact, rounded] = [exact, rounded]
+    let [exact, rounded] = exact_and_short(view.metrics.accepted)
         .map(|figure| Line::from(vec![label("accepted ", palette), strong(figure, palette)]));
     match view.config.source {
         Source::Endpoint => vec![exact, rounded],
@@ -226,24 +244,20 @@ fn problems(view: &View, width: u16) -> Option<Vec<Line<'static>>> {
 }
 
 fn requests(frame: &mut Frame, area: Rect, view: &View) {
-    let (title, accent) = identity(Requests, view.palette);
     GraphPanel {
-        title,
-        accent,
+        section: Requests,
         series: &view.metrics.requests,
         format: rate,
         head: if area.height < 10 { 1 } else { 4 },
         foot: 0,
     }
-    .draw(frame, area, view.palette);
+    .draw(frame, area, view);
 }
 
 fn connections(frame: &mut Frame, area: Rect, view: &View) {
     let palette = view.palette;
-    let (title, accent) = identity(Connections, palette);
     let (foot, top) = GraphPanel {
-        title,
-        accent,
+        section: Connections,
         series: &view.metrics.active,
         format: short,
         head: 1,
@@ -252,12 +266,12 @@ fn connections(frame: &mut Frame, area: Rect, view: &View) {
             Source::File => 0,
         },
     }
-    .draw(frame, area, palette);
+    .draw(frame, area, view);
 
     for ((name, value), row) in states(view).into_iter().zip(foot.rows()) {
         let [left, middle, right] = Layout::horizontal([Length(8), Fill(1), Length(6)]).areas(row);
         let color = if value > Some(0.0) {
-            accent
+            palette.connections
         } else {
             palette.muted
         };
@@ -271,10 +285,8 @@ fn connections(frame: &mut Frame, area: Rect, view: &View) {
 
 fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
     let (palette, metrics) = (view.palette, view.metrics);
-    let (title, accent) = identity(NewConnections, palette);
     let (foot, _) = GraphPanel {
-        title,
-        accent,
+        section: NewConnections,
         series: &metrics.connections,
         format: rate,
         head: 1,
@@ -284,7 +296,10 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
             Source::File => 0,
         },
     }
-    .draw(frame, area, palette);
+    .draw(frame, area, view);
+    if view.config.source == Source::File {
+        return;
+    }
 
     let per_second = metrics.dropped.current();
     let total = metrics.status.map(|status| status.dropped() as f64);
@@ -307,8 +322,7 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
 }
 
 struct GraphPanel<'a> {
-    title: &'static str,
-    accent: Color,
+    section: Section,
     series: &'a Series,
     format: Format,
     head: u16,
@@ -316,8 +330,10 @@ struct GraphPanel<'a> {
 }
 
 impl GraphPanel<'_> {
-    fn draw(&self, frame: &mut Frame, area: Rect, palette: &Palette) -> (Rect, f64) {
-        let block = panel(self.title, self.accent, self.accent);
+    fn draw(&self, frame: &mut Frame, area: Rect, view: &View) -> (Rect, f64) {
+        let palette = view.palette;
+        let (title, accent) = identity(self.section, view.config.source, palette);
+        let block = panel(title, accent, accent);
         let inner = block.inner(area);
         let visible = usize::from(inner.width) * 2;
         let samples: Vec<_> = self.series.history().rev().take(visible).collect();
@@ -325,8 +341,10 @@ impl GraphPanel<'_> {
         let scale = short(Some(top));
         let scales = [format!(" scale {scale} "), format!(" {scale} ")]
             .map(|text| Line::from(label(text, palette)));
-        let room = border_room(self.title, area.width);
-        frame.render_widget(block.title_top(fitting(scales, room).right_aligned()), area);
+        let room = border_room(title, area.width);
+        let block = block.title_top(fitting(scales, room).right_aligned());
+        let note = note(view, self.section, inner.width);
+        frame.render_widget(block.title_bottom(note.right_aligned()), area);
 
         let gap = u16::from(is_roomy(area));
         let [head, _, body, _, foot] = Layout::vertical([
@@ -340,6 +358,22 @@ impl GraphPanel<'_> {
         figures(frame, head, self.series, self.format, palette);
         graph::draw(&samples, top, palette, body, frame.buffer_mut());
         (foot, top)
+    }
+}
+
+fn note(view: &View, section: Section, width: u16) -> Line<'static> {
+    let metrics = view.metrics;
+    let line = |text| Line::from(label(text, view.palette));
+    match (section, metrics.finished) {
+        _ if metrics.counted_at_the_end => line(" counted at the end ".to_string()),
+        (Connections, Some(_)) => {
+            let totals = exact_and_short(metrics.finished);
+            fitting(
+                totals.map(|total| line(format!(" {total} finished "))),
+                width,
+            )
+        }
+        _ => Line::default(),
     }
 }
 
@@ -422,12 +456,16 @@ fn main_panel(view: &View, width: u16) -> Block<'static> {
         Some(_) => palette.error,
         None => palette.border,
     };
-    let title = "nginx-monitor";
-    let interval = fitting(interval(view), border_room(title, width));
+    let source = format_source(view.config.source);
+    let full = format!("nginx-monitor · {source}");
+    let intervals = interval(view);
+    let is_full = border_room(&full, width) >= intervals[1].width() as u16;
+    let title = if is_full { &full } else { source };
+    let interval = fitting(intervals, border_room(title, width));
     panel(title, border, palette.text).title_top(interval.right_aligned())
 }
 
-pub(crate) fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
+pub(crate) fn panel(title: &str, border: Color, accent: Color) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(border)
@@ -439,7 +477,7 @@ pub(crate) fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
 }
 
 fn border_room(title: &str, width: u16) -> u16 {
-    width.saturating_sub(title.len() as u16 + 5)
+    width.saturating_sub(Span::raw(title).width() as u16 + 5)
 }
 
 fn statistics(series: &Series, format: Format, palette: &Palette) -> [Line<'static>; 2] {
@@ -520,6 +558,11 @@ fn bar(value: f64, top: f64, width: u16) -> String {
     let halves = (value / top).min(1.0) * f64::from(width) * 2.0;
     let halves = halves.round().max(1.0) as usize;
     "⠿".repeat(halves / 2) + ["", "⠇"][halves % 2]
+}
+
+fn exact_and_short(count: Option<u64>) -> [String; 2] {
+    let exact = count.map_or_else(unknown, grouped);
+    [exact, short(count.map(|count| count as f64))]
 }
 
 fn unknown() -> String {
