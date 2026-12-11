@@ -3,6 +3,7 @@ pub mod config;
 pub mod fetch;
 pub mod graph;
 pub mod log;
+pub mod menu;
 pub mod metrics;
 pub mod palette;
 pub mod status;

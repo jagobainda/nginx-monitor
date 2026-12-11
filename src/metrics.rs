@@ -7,7 +7,7 @@ use crate::{args::Source, log::Traffic, status::Status};
 
 pub const ENDPOINT_PREFIX: &str = "endpoint: ";
 
-const HISTORY: usize = 512;
+const HISTORY: usize = 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct Series {

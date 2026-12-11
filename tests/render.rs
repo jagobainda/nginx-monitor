@@ -10,12 +10,19 @@ use nginx_monitor::{
         Sections, Source,
     },
     log::Traffic,
+    menu::Menu,
     metrics::{Metrics, Reading},
     palette::{ColorMode, Palette},
     status::Status,
     ui::{self, View},
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, style::Color};
+use ratatui::{
+    Frame, Terminal,
+    backend::TestBackend,
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier},
+};
 
 const FULL_SIZES: [(u16, u16); 7] = [
     (100, 50),
@@ -27,6 +34,17 @@ const FULL_SIZES: [(u16, u16); 7] = [
     (50, 24),
 ];
 const SMALL_SIZES: [(u16, u16); 3] = [(30, 8), (26, 6), (49, 60)];
+
+const MENU_SIZES: [(u16, u16); 7] = [
+    (100, 50),
+    (80, 40),
+    (60, 30),
+    (160, 45),
+    (80, 24),
+    (50, 60),
+    (34, 11),
+];
+const SMALL_MENU_SIZES: [(u16, u16); 4] = [(30, 8), (26, 6), (33, 60), (80, 10)];
 
 const COMBINATIONS: [&[Section]; 7] = [
     &[Requests, Connections, NewConnections],
@@ -158,17 +176,35 @@ impl Scene {
         self
     }
 
-    fn draw(&self, (width, height): (u16, u16)) -> Buffer {
-        let palette = palette();
+    fn draw(&self, size: (u16, u16)) -> Buffer {
+        self.draw_under(size, &palette(), |_| {})
+    }
+
+    fn draw_menu(&self, size: (u16, u16), menu: &Menu, palette: &Palette) -> Buffer {
+        self.draw_under(size, palette, |frame| {
+            menu.draw(frame, &self.config, palette, true);
+        })
+    }
+
+    fn draw_under(
+        &self,
+        (width, height): (u16, u16),
+        palette: &Palette,
+        above: impl Fn(&mut Frame),
+    ) -> Buffer {
         let view = View {
             config: &self.config,
             metrics: &self.metrics,
             paused: self.paused,
             now: self.now,
-            palette: &palette,
+            palette,
         };
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| ui::draw(frame, &view)).unwrap();
+        let draw = |frame: &mut Frame| {
+            ui::draw(frame, &view);
+            above(frame);
+        };
+        terminal.draw(draw).unwrap();
         terminal.backend().buffer().clone()
     }
 
@@ -261,6 +297,64 @@ fn boxes(buffer: &Buffer, context: &str) -> Vec<Rect> {
     closed.collect()
 }
 
+fn menu_at(item: usize) -> Menu {
+    let mut menu = Menu::default();
+    for _ in 0..item {
+        menu.down();
+    }
+    menu
+}
+
+fn menu_area(buffer: &Buffer) -> Option<Rect> {
+    let rows = rows(buffer);
+    let (top, left) = rows.iter().enumerate().find_map(|(y, row)| {
+        let (before, _) = row.split_once("╭ settings ")?;
+        Some((y, before.chars().count()))
+    })?;
+    let right = left
+        + rows[top]
+            .chars()
+            .skip(left)
+            .position(|symbol| symbol == '╮')?;
+    let mut column = rows[top..].iter().map(|row| row.chars().nth(left));
+    let bottom = top + column.position(|symbol| symbol == Some('╰'))?;
+    let [left, top, right, bottom] = [left, top, right, bottom].map(|value| value as u16);
+    Some(Rect::new(left, top, right - left + 1, bottom - top + 1))
+}
+
+fn menu_lines(buffer: &Buffer) -> Vec<String> {
+    let area =
+        menu_area(buffer).unwrap_or_else(|| panic!("no menu in\n{}", rows(buffer).join("\n")));
+    let lines = rows(buffer).into_iter().skip(usize::from(area.y) + 1);
+    let lines = lines.take(usize::from(area.height) - 2).map(|row| {
+        let line = row.chars().skip(usize::from(area.x));
+        let line: String = line.take(usize::from(area.width)).collect();
+        let line = line
+            .strip_prefix('│')
+            .and_then(|line| line.strip_suffix('│'));
+        line.unwrap().trim_end().to_string()
+    });
+    lines.collect()
+}
+
+fn menu_rows(visible: &[Section], selected: usize, source: &str) -> [String; 4] {
+    let names = [Requests, Connections, NewConnections].map(|section| {
+        let dot = if visible.contains(&section) {
+            "●"
+        } else {
+            "○"
+        };
+        format!("{dot} {}", title(section))
+    });
+    let [requests, connections, new_connections] = names;
+    let mut item = 0;
+    [requests, connections, new_connections, source.to_string()].map(|row| {
+        let marker = if item == selected { "›" } else { " " };
+        item += 1;
+        format!(" {marker} {row}")
+    })
+}
+
 fn title(section: Section) -> &'static str {
     match section {
         Requests => "requests/s",
@@ -297,6 +391,7 @@ fn full_layouts_show_everything() {
                     "dropped/s ",
                     "q quit",
                     "space ",
+                    "m settings",
                     "←→ interval",
                 ],
                 &format!("{name} {size:?}"),
@@ -786,6 +881,153 @@ fn a_log_without_endpoint_is_live_and_shows_the_problem() {
         for size in [(100, 50), (80, 40), (80, 24)] {
             let detailed = format!("{prefixed} · last reading 12s ago │");
             assert_contains(&scene.text(size), &[&detailed], &format!("{size:?}"));
+        }
+    }
+}
+
+#[test]
+fn the_menu_is_read_whole_over_the_monitor() {
+    for (combination, visible) in COMBINATIONS.into_iter().enumerate() {
+        let selected = combination % 4;
+        let (scene, source) = match combination % 2 {
+            0 => (Scene::file().at_peak(), "file"),
+            _ => (Scene::live(50, 3).paused(), "endpoint"),
+        };
+        let scene = scene.showing(visible);
+        let [requests, connections, new_connections, source] = menu_rows(visible, selected, source);
+        let expected = [
+            " sections",
+            &requests,
+            &connections,
+            &new_connections,
+            "",
+            " source",
+            &source,
+            "",
+            " ↑↓ move  space change  m close",
+        ];
+        for size in MENU_SIZES {
+            let context = format!("{size:?} {visible:?} {selected}");
+            let monitor = scene.draw(size);
+
+            let buffer = scene.draw_menu(size, &menu_at(selected), &palette());
+
+            assert_eq!(menu_lines(&buffer), expected, "{context}");
+            let area = menu_area(&buffer).unwrap();
+            let right = size.0 - area.right();
+            let bottom = size.1 - area.bottom();
+            assert!(area.x.abs_diff(right) <= 1, "{context}: {area}");
+            assert!(area.y.abs_diff(bottom) <= 1, "{context}: {area}");
+            for position in buffer.area.positions() {
+                if !area.contains(position) {
+                    assert_eq!(buffer[position], monitor[position], "{context} {position}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_menu_leaves_out_the_headings_and_the_help() {
+    for (combination, visible) in COMBINATIONS.into_iter().enumerate() {
+        let selected = combination % 4;
+        let scene = Scene::file().showing(visible);
+        for size in SMALL_MENU_SIZES {
+            let buffer = scene.draw_menu(size, &menu_at(selected), &palette());
+
+            assert_eq!(
+                menu_lines(&buffer),
+                menu_rows(visible, selected, "source file"),
+                "{size:?} {visible:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_menu_has_its_own_accent() {
+    let palette = palette();
+    let accent = palette.settings;
+
+    for (name, scene) in scenes() {
+        for size in sizes() {
+            assert!(!has_color(&scene.draw(size), accent), "{name} {size:?}");
+        }
+    }
+    for size in MENU_SIZES.into_iter().chain(SMALL_MENU_SIZES) {
+        let buffer = Scene::file().draw_menu(size, &Menu::default(), &palette);
+        let area = menu_area(&buffer).unwrap();
+
+        assert_eq!(buffer[(area.x, area.y)].fg, accent, "{size:?}");
+        assert_eq!(buffer[(area.x + 2, area.y)].fg, accent, "{size:?}");
+    }
+}
+
+#[test]
+fn the_selected_and_the_hidden_rows_stand_out_with_and_without_colors() {
+    let scene = Scene::live(50, 0).showing(&[Connections, NewConnections]);
+    let colors = palette();
+    let monochrome = Palette::new(ColorMode::Monochrome);
+
+    for (palette, name_colors) in [
+        (
+            &colors,
+            [colors.muted, colors.settings, colors.text, colors.text],
+        ),
+        (&monochrome, [Color::Reset; 4]),
+    ] {
+        let buffer = scene.draw_menu((80, 40), &menu_at(1), palette);
+        let area = menu_area(&buffer).unwrap();
+        let lines = menu_lines(&buffer);
+        for (line, column, selected, color) in [
+            (1, 6, false, name_colors[0]),
+            (2, 6, true, name_colors[1]),
+            (3, 6, false, name_colors[2]),
+            (6, 4, false, name_colors[3]),
+        ] {
+            let name = &buffer[(area.x + column, area.y + 1 + line)];
+            let text = &lines[usize::from(line)];
+
+            assert_eq!(text.contains('›'), selected, "{text}");
+            assert_eq!(name.modifier.contains(Modifier::BOLD), selected, "{text}");
+            assert_eq!(name.fg, color, "{text}");
+        }
+        assert!(
+            lines[1].contains('○') && lines[2].contains('●'),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn the_menu_says_when_the_settings_are_not_saved() {
+    let scene = Scene::live(50, 0);
+    let (palette, menu) = (palette(), Menu::default());
+
+    for size in MENU_SIZES.into_iter().chain(SMALL_MENU_SIZES) {
+        let saved = scene.draw_menu(size, &menu, &palette);
+        let unsaved = scene.draw_under(size, &palette, |frame| {
+            menu.draw(frame, &scene.config, &palette, false);
+        });
+
+        let problem = " settings not saved ";
+        assert!(!rows(&saved).concat().contains(problem), "{size:?}");
+        assert!(rows(&unsaved).concat().contains(problem), "{size:?}");
+        assert!(!has_color(&saved, palette.error), "{size:?}");
+        assert!(has_color(&unsaved, palette.error), "{size:?}");
+        assert_eq!(menu_lines(&saved), menu_lines(&unsaved), "{size:?}");
+    }
+}
+
+#[test]
+fn the_menu_opens_at_any_size_where_the_monitor_does() {
+    let scene = Scene::connecting();
+
+    for width in 1..=60 {
+        for height in 1..=30 {
+            let buffer = scene.draw_menu((width, height), &Menu::default(), &palette());
+            let fits = width >= 26 && height >= 6;
+            assert_eq!(menu_area(&buffer).is_some(), fits, "{width}x{height}");
         }
     }
 }

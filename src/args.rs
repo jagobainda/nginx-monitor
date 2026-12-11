@@ -20,6 +20,7 @@ Options:
 Keys:
   q, Esc, Ctrl+C  quit
   space           pause
+  m               settings
   ←, →, -, +      shorten or lengthen the interval
 ";
 
@@ -47,6 +48,12 @@ pub enum Section {
     Connections,
     NewConnections,
 }
+
+const SECTIONS: [(Section, &str); 3] = [
+    (Section::Requests, "requests"),
+    (Section::Connections, "connections"),
+    (Section::NewConnections, "new-connections"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sections([bool; 3]);
@@ -149,6 +156,21 @@ pub fn format_interval(interval: Duration) -> String {
     interval.as_secs_f64().to_string()
 }
 
+pub fn format_source(source: Source) -> &'static str {
+    match source {
+        Source::Endpoint => "endpoint",
+        Source::File => "file",
+    }
+}
+
+pub fn format_sections(sections: Sections) -> String {
+    let visible = SECTIONS
+        .iter()
+        .filter(|(section, _)| sections.shows(*section));
+    let names: Vec<_> = visible.map(|(_, name)| *name).collect();
+    names.join(",")
+}
+
 fn parse_url(value: &str) -> Result<String, String> {
     if is_valid_url(value) {
         Ok(value.to_string())
@@ -200,16 +222,11 @@ fn parse_interval(value: &str) -> Result<Duration, String> {
 fn parse_sections(value: &str) -> Result<Sections, String> {
     let mut sections = Sections([false; 3]);
     for name in value.split(',') {
-        let section = match name {
-            "requests" => Section::Requests,
-            "connections" => Section::Connections,
-            "new-connections" => Section::NewConnections,
-            _ => {
-                let names = "requests,connections,new-connections";
-                return Err(format!("--sections must be one or more of {names}"));
-            }
+        let Some((section, _)) = SECTIONS.iter().find(|(_, known)| *known == name) else {
+            let names = format_sections(Sections::default());
+            return Err(format!("--sections must be one or more of {names}"));
         };
-        sections.0[section as usize] = true;
+        sections.0[*section as usize] = true;
     }
     Ok(sections)
 }
@@ -353,6 +370,7 @@ mod tests {
     fn accepts_every_source() {
         for (value, source) in [("endpoint", Source::Endpoint), ("file", Source::File)] {
             assert_eq!(config(&["--source", value]).source, source);
+            assert_eq!(format_source(source), value);
         }
     }
 
@@ -366,6 +384,20 @@ mod tests {
             ("requests,connections,new-connections", [true; 3]),
         ] {
             assert_eq!(config(&["--sections", value]).sections, Sections(sections));
+        }
+    }
+
+    #[test]
+    fn sections_are_read_back_from_their_text() {
+        for (sections, text) in [
+            ([true; 3], "requests,connections,new-connections"),
+            ([true, false, true], "requests,new-connections"),
+            ([false, true, false], "connections"),
+        ] {
+            let sections = Sections(sections);
+
+            assert_eq!(format_sections(sections), text);
+            assert_eq!(parse_sections(text), Ok(sections));
         }
     }
 

@@ -31,7 +31,7 @@ wide, 50×60 tall, 30×8 compact.
 │ figures, graph,    ││ figures, graph,   │
 │ R / W / W bars     ││ dropped           │
 ╰────────────────────╯╰───────────────────╯
- q quit   space pause   m settings   ←→ interval   1 row
+ q quit   space pause   m settings   ←→ interval     1 row
 ```
 
 Wide puts requests on the left and the other two panels stacked on the right.
@@ -81,23 +81,24 @@ decimal.
 `m` opens a window centered over the monitor, which stays alive behind.
 
 ```text
-╭ settings ─────────────────────╮
-│ sections                      │
-│ › ● requests/s                │
-│   ● connections               │
-│   ○ new connections/s         │
-│                               │
-│ source                        │
-│   endpoint                    │
-│                               │
-│ ↑↓ move  space change  m close│
-╰───────────────────────────────╯
+╭ settings ──────────────────────╮
+│ sections                       │
+│ › ● requests/s                 │
+│   ● connections                │
+│   ○ new connections/s          │
+│                                │
+│ source                         │
+│   endpoint                     │
+│                                │
+│ ↑↓ move  space change  m close │
+╰────────────────────────────────╯
 ```
 
 Four rows can be selected: the three sections and the source, which alternates
 between `endpoint` and `file`. The last visible section cannot be hidden. If
-the settings cannot be saved, the menu says so. In a small window it drops the
-headings and the help; it always fits where the terminal is not too small.
+the last change could not be saved, `settings not saved` appears on its bottom
+border. Where its 34×11 do not fit, only the four rows are left, in 26×6, with
+the last one as `source endpoint`.
 
 ## Keys
 

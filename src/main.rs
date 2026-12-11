@@ -1,8 +1,9 @@
 use std::{
     env,
     io::{self, IsTerminal, stdout},
+    ops::ControlFlow,
     panic,
-    path::Path,
+    path::PathBuf,
     process::{self, ExitCode},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -10,15 +11,16 @@ use std::{
 };
 
 use nginx_monitor::{
-    args::{self, Command, Config},
+    args::{self, Command, Config, Section, Source},
     config,
     fetch::{self, Change},
+    menu::{Item, Menu},
     metrics::{Metrics, Reading},
     palette::{self, Palette},
     ui::{self, View},
 };
 use ratatui::{
-    DefaultTerminal,
+    DefaultTerminal, Frame,
     crossterm::{
         cursor::Show,
         event::{self, Event, KeyCode, KeyModifiers},
@@ -78,7 +80,7 @@ fn main() -> ExitCode {
         eprintln!("nginx-monitor: standard output is not a terminal");
         return ExitCode::FAILURE;
     }
-    let result = start().and_then(|mut terminal| run(&mut terminal, config, settings.as_deref()));
+    let result = start().and_then(|mut terminal| run(&mut terminal, config, settings));
     restore();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -121,66 +123,140 @@ fn restore() {
     let _ = execute!(stdout(), Show);
 }
 
+struct App {
+    config: Config,
+    settings: Option<PathBuf>,
+    is_saved: bool,
+    changes: Sender<Change>,
+    metrics: Metrics,
+    frozen: Option<(Metrics, Instant)>,
+    menu: Option<Menu>,
+}
+
+impl App {
+    fn new(config: Config, settings: Option<PathBuf>, changes: Sender<Change>) -> Self {
+        Self {
+            metrics: Metrics::new(config.source),
+            config,
+            settings,
+            is_saved: true,
+            changes,
+            frozen: None,
+            menu: None,
+        }
+    }
+
+    fn draw(&self, frame: &mut Frame, palette: &Palette) {
+        let (metrics, now) = match &self.frozen {
+            Some((metrics, at)) => (metrics, *at),
+            None => (&self.metrics, Instant::now()),
+        };
+        let view = View {
+            config: &self.config,
+            metrics,
+            paused: self.frozen.is_some(),
+            now,
+            palette,
+        };
+        ui::draw(frame, &view);
+        if let Some(menu) = &self.menu {
+            menu.draw(frame, &self.config, palette, self.is_saved);
+        }
+    }
+
+    fn press(&mut self, code: KeyCode, modifiers: KeyModifiers) -> ControlFlow<()> {
+        match (code, &mut self.menu) {
+            (KeyCode::Char('q'), _) => return ControlFlow::Break(()),
+            (KeyCode::Char('c'), _) if modifiers == KeyModifiers::CONTROL => {
+                return ControlFlow::Break(());
+            }
+            (KeyCode::Char('m'), menu) => *menu = menu.is_none().then(Menu::default),
+            (KeyCode::Up, Some(menu)) => menu.up(),
+            (KeyCode::Down, Some(menu)) => menu.down(),
+            (KeyCode::Char(' ') | KeyCode::Enter, Some(menu)) => match menu.selected() {
+                Item::Section(section) => self.toggle_section(section),
+                Item::Source => self.change_source(),
+            },
+            (KeyCode::Char(' '), None) => {
+                self.frozen = match self.frozen {
+                    Some(_) => None,
+                    None => Some((self.metrics.clone(), Instant::now())),
+                }
+            }
+            _ => {
+                if let Some(interval) = next_interval(code, self.config.interval) {
+                    self.change_interval(interval);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn toggle_section(&mut self, section: Section) {
+        let before = self.config.sections;
+        self.config.sections.toggle(section);
+        if self.config.sections != before {
+            self.save("sections", &args::format_sections(self.config.sections));
+        }
+    }
+
+    fn change_source(&mut self) {
+        let source = match self.config.source {
+            Source::Endpoint => Source::File,
+            Source::File => Source::Endpoint,
+        };
+        self.config.source = source;
+        self.metrics = Metrics::new(source);
+        self.frozen = None;
+        let _ = self.changes.send(Change::Source(source));
+        self.save("source", args::format_source(source));
+    }
+
+    fn change_interval(&mut self, interval: Duration) {
+        self.config.interval = interval;
+        let _ = self.changes.send(Change::Interval(interval));
+        self.save("interval", &args::format_interval(interval));
+    }
+
+    fn save(&mut self, name: &str, value: &str) {
+        let path = self.settings.as_deref();
+        self.is_saved = path.is_some_and(|path| config::save(path, name, value).is_ok());
+    }
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
-    mut config: Config,
-    settings: Option<&Path>,
+    config: Config,
+    settings: Option<PathBuf>,
 ) -> io::Result<()> {
     let palette = Palette::new(palette::detect(config.color, variable));
     let (messages, changes) = listen(&config);
-    let mut metrics = Metrics::new(config.source);
-    let mut frozen: Option<(Metrics, Instant)> = None;
+    let mut app = App::new(config, settings, changes);
     let mut escape = Escape::default();
     loop {
-        let (metrics_shown, now) = match &frozen {
-            Some((metrics, at)) => (metrics, *at),
-            None => (&metrics, Instant::now()),
-        };
-        let view = View {
-            config: &config,
-            metrics: metrics_shown,
-            paused: frozen.is_some(),
-            now,
-            palette: &palette,
-        };
-        terminal.draw(|frame| ui::draw(frame, &view))?;
+        terminal.draw(|frame| app.draw(frame, &palette))?;
 
         let wait = escape.left(Instant::now()).unwrap_or(REDRAW);
         let first = messages.recv_timeout(wait).ok();
         for message in first.into_iter().chain(messages.try_iter()) {
             match message {
-                Message::Reading(at, reading) => metrics.record(at, reading),
+                Message::Reading(at, reading) => app.metrics.record(at, reading),
                 Message::Input(event) => {
                     let Some((code, modifiers)) = key(&event?) else {
                         continue;
                     };
                     escape.press(code, Instant::now());
-                    match (code, modifiers) {
-                        (KeyCode::Char('q'), _) | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-                            return Ok(());
-                        }
-                        (KeyCode::Char(' '), _) => {
-                            frozen = match frozen {
-                                Some(_) => None,
-                                None => Some((metrics.clone(), Instant::now())),
-                            }
-                        }
-                        _ => {
-                            if let Some(interval) = next_interval(code, config.interval) {
-                                config.interval = interval;
-                                let _ = changes.send(Change::Interval(interval));
-                                if let Some(path) = settings {
-                                    let value = args::format_interval(interval);
-                                    let _ = config::save(path, "interval", &value);
-                                }
-                            }
-                        }
+                    if app.press(code, modifiers).is_break() {
+                        return Ok(());
                     }
                 }
             }
         }
         if escape.left(Instant::now()) == Some(Duration::ZERO) {
-            return Ok(());
+            escape = Escape::default();
+            if app.menu.take().is_none() {
+                return Ok(());
+            }
         }
     }
 }
@@ -222,11 +298,47 @@ fn listen(config: &Config) -> (Receiver<Message>, Sender<Change>) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{KeyEvent, KeyEventKind};
+    use std::fs;
+
+    use nginx_monitor::{palette::ColorMode, status::Status};
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        crossterm::event::{KeyEvent, KeyEventKind},
+    };
 
     use super::*;
 
     const MOMENT: Duration = Duration::from_millis(99);
+    const SPACE: KeyCode = KeyCode::Char(' ');
+    const MENU: KeyCode = KeyCode::Char('m');
+    const TO_SOURCE: [KeyCode; 4] = [MENU, KeyCode::Down, KeyCode::Down, KeyCode::Down];
+
+    fn app() -> (App, Receiver<Change>) {
+        let (sender, changes) = mpsc::channel();
+        (App::new(Config::default(), None, sender), changes)
+    }
+
+    fn press(app: &mut App, codes: &[KeyCode]) -> ControlFlow<()> {
+        codes
+            .iter()
+            .try_for_each(|code| app.press(*code, KeyModifiers::NONE))
+    }
+
+    fn reading() -> Reading {
+        Reading {
+            status: Ok(Status {
+                active: 1,
+                accepts: 1,
+                handled: 1,
+                requests: 1,
+                reading: 0,
+                writing: 1,
+                waiting: 0,
+            }),
+            traffic: None,
+        }
+    }
 
     fn after(events: &[(KeyCode, KeyEventKind, Duration)]) -> (Escape, Instant) {
         let mut escape = Escape::default();
@@ -295,6 +407,168 @@ mod tests {
             (KeyCode::Up, None),
         ] {
             assert_eq!(next_interval(code, second), interval, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn space_pauses_only_with_the_menu_closed() {
+        let (mut app, _changes) = app();
+
+        let _ = press(&mut app, &[MENU, SPACE]);
+        assert!(app.frozen.is_none());
+        let _ = press(&mut app, &[MENU, SPACE]);
+        assert!(app.menu.is_none() && app.frozen.is_some());
+        let _ = press(&mut app, &[MENU, SPACE, KeyCode::Enter, MENU]);
+        assert!(app.menu.is_none() && app.frozen.is_some());
+        let _ = press(&mut app, &[SPACE]);
+        assert!(app.frozen.is_none());
+    }
+
+    #[test]
+    fn the_menu_keys_do_nothing_with_the_menu_closed() {
+        let (mut app, changes) = app();
+
+        let _ = press(&mut app, &[KeyCode::Up, KeyCode::Down, KeyCode::Enter]);
+
+        assert_eq!(app.config, Config::default());
+        assert!(app.menu.is_none() && app.frozen.is_none());
+        assert!(changes.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_menu_changes_the_sections() {
+        let (mut app, _changes) = app();
+        let shown = |app: &App| args::format_sections(app.config.sections);
+
+        let _ = press(&mut app, &[MENU, KeyCode::Down, SPACE]);
+        assert_eq!(shown(&app), "requests,new-connections");
+        let _ = press(&mut app, &[KeyCode::Up, KeyCode::Enter]);
+        assert_eq!(shown(&app), "new-connections");
+        let _ = press(&mut app, &[KeyCode::Down, KeyCode::Down, SPACE]);
+        assert_eq!(shown(&app), "new-connections");
+        let _ = press(&mut app, &[MENU, MENU, SPACE]);
+        assert_eq!(shown(&app), "requests,new-connections");
+    }
+
+    #[test]
+    fn changing_the_source_starts_over() {
+        let (mut app, changes) = app();
+        app.metrics.record(Instant::now(), reading());
+        let _ = press(&mut app, &[SPACE]);
+
+        let _ = press(&mut app, &TO_SOURCE);
+        assert!(app.frozen.is_some());
+        let _ = press(&mut app, &[SPACE]);
+        app.metrics.record(Instant::now(), reading());
+
+        assert_eq!(app.config.source, Source::File);
+        assert!(app.frozen.is_none() && app.menu.is_some());
+        assert!(app.metrics.feed().updated_at.is_none());
+        assert!(app.metrics.status.is_none());
+
+        let _ = press(&mut app, &[KeyCode::Enter]);
+        app.metrics.record(Instant::now(), reading());
+
+        assert_eq!(app.config.source, Source::Endpoint);
+        assert!(app.metrics.feed().updated_at.is_some());
+        let changes: Vec<_> = changes.try_iter().collect();
+        assert!(matches!(
+            changes[..],
+            [
+                Change::Source(Source::File),
+                Change::Source(Source::Endpoint)
+            ]
+        ));
+    }
+
+    #[test]
+    fn the_interval_changes_with_the_menu_open_and_in_pause() {
+        let (mut app, changes) = app();
+
+        let _ = press(&mut app, &[SPACE, MENU, KeyCode::Left, KeyCode::Char('-')]);
+
+        assert_eq!(app.config.interval, Duration::from_millis(200));
+        assert!(app.menu.is_some() && app.frozen.is_some());
+        assert_eq!(changes.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn the_program_quits_with_the_menu_open() {
+        let (mut app, _changes) = app();
+        let _ = press(&mut app, &[MENU]);
+
+        let keys = [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ];
+        for (code, modifiers) in keys {
+            assert!(app.press(code, modifiers).is_break());
+        }
+        for code in [KeyCode::Char('c'), KeyCode::Esc, SPACE, MENU] {
+            assert!(app.press(code, KeyModifiers::NONE).is_continue());
+        }
+    }
+
+    #[test]
+    fn each_change_saves_only_its_line() {
+        let root = env::temp_dir().join(format!("nginx-monitor-app-{}", process::id()));
+        let path = root.join("config");
+        let saved = || fs::read_to_string(&path).unwrap_or_default();
+        let (mut app, _changes) = app();
+        app.config.set("sections", "requests").unwrap();
+        app.settings = Some(path.clone());
+
+        let _ = press(&mut app, &[MENU, SPACE]);
+        assert_eq!(saved(), "");
+        let _ = press(&mut app, &[KeyCode::Left]);
+        assert_eq!(saved(), "interval=0.5\n");
+        let _ = press(&mut app, &TO_SOURCE);
+        let _ = press(&mut app, &[MENU]);
+        let _ = press(&mut app, &TO_SOURCE[1..]);
+        let _ = press(&mut app, &[SPACE]);
+        assert_eq!(saved(), "interval=0.5\nsource=file\n");
+        let _ = press(&mut app, &[KeyCode::Up, SPACE]);
+        assert_eq!(
+            saved(),
+            "interval=0.5\nsource=file\nsections=requests,new-connections\n"
+        );
+        assert!(app.is_saved);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_is_known_until_one_works() {
+        let root = env::temp_dir().join(format!("nginx-monitor-failed-{}", process::id()));
+        let (mut app, _changes) = app();
+        assert!(app.is_saved);
+
+        let _ = press(&mut app, &[KeyCode::Left]);
+        assert!(!app.is_saved);
+        app.settings = Some(root.join("config"));
+        let _ = press(&mut app, &[KeyCode::Left]);
+        assert!(app.is_saved);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn keys_and_readings_mix_at_any_size() {
+        let palette = Palette::new(ColorMode::TrueColor);
+        let keys = [MENU, KeyCode::Down, SPACE, KeyCode::Left, MENU, SPACE];
+
+        for (width, height) in [(1, 1), (20, 5), (26, 6), (30, 8), (100, 50)] {
+            let (mut app, _changes) = app();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for key in keys.iter().chain(&TO_SOURCE).chain(&[SPACE, SPACE]) {
+                app.metrics.record(Instant::now(), reading());
+                assert!(press(&mut app, &[*key]).is_continue());
+                terminal.draw(|frame| app.draw(frame, &palette)).unwrap();
+            }
+
+            assert!(!app.config.sections.shows(Section::Connections));
+            assert_eq!(app.config.interval, Duration::from_millis(500));
+            assert_eq!(app.config.source, Source::Endpoint);
         }
     }
 }

@@ -43,7 +43,7 @@ const PANELS: [(Section, Panel); 3] = [
 pub fn draw(frame: &mut Frame, view: &View) {
     let area = frame.area();
     let (width, height) = (area.width, area.height);
-    if width < 26 || height < 6 {
+    if is_too_small(area) {
         let notice = Paragraph::new("Terminal too small").wrap(Wrap { trim: true });
         return frame.render_widget(notice, area);
     }
@@ -63,6 +63,18 @@ pub fn draw(frame: &mut Frame, view: &View) {
     let areas = panel_areas(area, middle, visible.clone().count());
     for ((_, panel), area) in visible.zip(areas) {
         panel(frame, area, view);
+    }
+}
+
+pub(crate) fn is_too_small(window: Rect) -> bool {
+    window.width < 26 || window.height < 6
+}
+
+pub(crate) fn identity(section: Section, palette: &Palette) -> (&'static str, Color) {
+    match section {
+        Requests => ("requests/s", palette.requests),
+        Connections => ("connections", palette.connections),
+        NewConnections => ("new connections/s", palette.new_connections),
     }
 }
 
@@ -211,10 +223,11 @@ fn problems(view: &View, width: u16) -> Option<Vec<Line<'static>>> {
 }
 
 fn requests(frame: &mut Frame, area: Rect, view: &View) {
+    let (title, accent) = identity(Requests, view.palette);
     GraphPanel {
-        title: "requests/s",
+        title,
         scope: "",
-        accent: view.palette.requests,
+        accent,
         series: &view.metrics.requests,
         format: rate,
         head: if area.height < 10 { 1 } else { 4 },
@@ -224,9 +237,10 @@ fn requests(frame: &mut Frame, area: Rect, view: &View) {
 }
 
 fn connections(frame: &mut Frame, area: Rect, view: &View) {
-    let (palette, accent) = (view.palette, view.palette.connections);
+    let palette = view.palette;
+    let (title, accent) = identity(Connections, palette);
     let (foot, top) = GraphPanel {
-        title: "connections",
+        title,
         scope: scope(view),
         accent,
         series: &view.metrics.active,
@@ -253,10 +267,11 @@ fn connections(frame: &mut Frame, area: Rect, view: &View) {
 
 fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
     let (palette, metrics) = (view.palette, view.metrics);
+    let (title, accent) = identity(NewConnections, palette);
     let (foot, _) = GraphPanel {
-        title: "new connections/s",
+        title,
         scope: "",
-        accent: palette.new_connections,
+        accent,
         series: &metrics.connections,
         format: rate,
         head: 1,
@@ -366,15 +381,30 @@ fn states(view: &View) -> [(&'static str, Option<f64>); 3] {
 fn keys(view: &View, width: u16) -> Line<'static> {
     let palette = view.palette;
     let pause = if view.paused { "resume" } else { "pause" };
-    let hints = [("q", "quit"), ("space", pause), ("←→", "interval")].map(|(key, action)| {
+    let hints = [
+        ("q", "quit"),
+        ("space", pause),
+        ("m", "settings"),
+        ("←→", "interval"),
+    ];
+    let all = [" ", ""].map(|gap| hint_line(&hints, gap, palette));
+    let counts = (1..hints.len()).rev();
+    let fewer = counts.map(|count| hint_line(&hints[..count], " ", palette));
+    fitting(all.into_iter().chain(fewer), width)
+}
+
+pub(crate) fn hint_line(
+    hints: &[(&str, &str)],
+    gap: &'static str,
+    palette: &Palette,
+) -> Line<'static> {
+    let hints = hints.iter().map(|(key, action)| {
         vec![
             strong(format!(" {key}"), palette),
             label(format!(" {action} "), palette),
         ]
     });
-    let lines = (1..=hints.len()).rev();
-    let lines = lines.map(|count| Line::from(hints[..count].join(&Span::raw(" "))));
-    fitting(lines, width)
+    Line::from(hints.collect::<Vec<_>>().join(&Span::raw(gap)))
 }
 
 fn interval(view: &View) -> [Line<'static>; 2] {
@@ -401,7 +431,7 @@ fn main_panel(view: &View, width: u16) -> Block<'static> {
     panel(title, border, palette.text).title_top(interval.right_aligned())
 }
 
-fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
+pub(crate) fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(border)
@@ -435,7 +465,7 @@ fn fitting<'a>(candidates: impl IntoIterator<Item = Line<'a>>, width: u16) -> Li
         .unwrap_or_default()
 }
 
-fn label(text: impl Into<Cow<'static, str>>, palette: &Palette) -> Span<'static> {
+pub(crate) fn label(text: impl Into<Cow<'static, str>>, palette: &Palette) -> Span<'static> {
     Span::styled(text, palette.muted)
 }
 
@@ -443,7 +473,7 @@ fn strong(text: String, palette: &Palette) -> Span<'static> {
     bold(text, palette.text)
 }
 
-fn bold(text: impl Into<Cow<'static, str>>, color: Color) -> Span<'static> {
+pub(crate) fn bold(text: impl Into<Cow<'static, str>>, color: Color) -> Span<'static> {
     Span::styled(text, Style::new().fg(color).bold())
 }
 
