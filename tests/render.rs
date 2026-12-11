@@ -20,7 +20,7 @@ const FULL_SIZES: [(u16, u16); 7] = [
     (50, 60),
     (50, 24),
 ];
-const SMALL_SIZES: [(u16, u16); 3] = [(30, 8), (24, 6), (49, 60)];
+const SMALL_SIZES: [(u16, u16); 3] = [(30, 8), (26, 6), (49, 60)];
 
 struct Scene {
     metrics: Metrics,
@@ -57,6 +57,22 @@ impl Scene {
 
     fn peak() -> Self {
         Self::live(309_000_000, 1_000_000)
+    }
+
+    fn maximum() -> Self {
+        let mut scene = Self::connecting();
+        for count in [0, u64::MAX] {
+            scene.read(Status {
+                active: count,
+                accepts: count,
+                handled: count / 2,
+                requests: count,
+                reading: count,
+                writing: count,
+                waiting: count,
+            });
+        }
+        scene
     }
 
     fn down(mut self, error: &str) -> Self {
@@ -105,6 +121,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         ("zero", Scene::live(0, 0)),
         ("low", Scene::live(1, 0)),
         ("peak", Scene::peak()),
+        ("maximum", Scene::maximum()),
         ("peak down", Scene::peak().down("not a stub_status page")),
         ("down", Scene::connecting().down("connection refused")),
         ("paused", Scene::live(50, 0).paused()),
@@ -211,7 +228,7 @@ fn figures_are_unknown_before_the_first_reading() {
     for size in FULL_SIZES {
         assert_contains(
             &Scene::connecting().text(size),
-            &["● CONNECTING", "max    –", "dropped/s –", "accepted –"],
+            &["● CONNECTING", "max    –", "dropped/s ", "accepted –"],
             &format!("{size:?}"),
         );
     }
@@ -223,13 +240,13 @@ fn large_figures_fit() {
 
     assert_contains(
         &scene.text((100, 50)),
-        &["123,690,001,399", "max 309M", "scale 309M", "total 399M"],
+        &["123,690,001,399", "max 309M", "scale 309M", "399M"],
         "wide totals",
     );
     for size in FULL_SIZES {
         let context = format!("{size:?}");
         let text = scene.text(size);
-        assert_contains(&text, &["309M", "dropped/s 1.0M"], &context);
+        assert_contains(&text, &["309M", "1.0M"], &context);
         assert!(
             ["handled 123,291,001,399", "handled 123G"]
                 .iter()
@@ -321,11 +338,60 @@ fn the_url_hides_its_query_and_never_pushes_the_problem_out() {
 }
 
 #[test]
+fn the_smallest_layout_shows_the_longest_problem() {
+    let scene = Scene::connecting().down("not a stub_status page");
+
+    assert_contains(
+        &scene.text((26, 6)),
+        &["● DOWN", "not a stub_status page", "requests/s –"],
+        "26x6",
+    );
+}
+
+#[test]
+fn the_header_border_is_red_only_while_there_is_an_error() {
+    let live = Scene::live(50, 0);
+    assert_eq!(live.draw((80, 40))[(0, 0)].fg, palette().border);
+
+    let down = live.down("connection refused");
+    for size in sizes() {
+        assert_eq!(down.draw(size)[(0, 0)].fg, palette().error, "{size:?}");
+    }
+}
+
+#[test]
+fn the_lower_graphs_end_on_the_same_row() {
+    let scene = Scene::live(50, 0);
+    let lowest_color = palette().gradient(0.0);
+
+    for size in [(100, 50), (80, 40)] {
+        let buffer = scene.draw(size);
+        let last_row = |columns: std::ops::Range<u16>| {
+            let is_graph = |x, y| buffer[(x, y)].fg == lowest_color;
+            (0..size.1).rfind(|y| columns.clone().any(|x| is_graph(x, *y)))
+        };
+        let half = size.0 / 2;
+        assert_eq!(last_row(0..half), last_row(half..size.0), "{size:?}");
+    }
+}
+
+#[test]
+fn only_rates_always_have_a_decimal() {
+    for (requests, expected) in [(0, "max  0.0"), (1, "max  1.0"), (50, "max 50.0")] {
+        let text = Scene::live(requests, 0).text((100, 50));
+
+        assert_contains(&text, &[expected, &format!("max {requests:>4} ")], expected);
+    }
+    assert_contains(&Scene::live(50, 3).text((100, 50)), &[" 3.0 │"], "dropped");
+}
+
+#[test]
 fn red_only_means_errors_or_dropped_connections() {
     let error = palette().error;
     for (name, scene) in scenes() {
-        let expected = scene.metrics.error.is_some() || name == "peak";
-        for size in FULL_SIZES {
+        let dropped = scene.metrics.dropped.current();
+        let expected = scene.metrics.error.is_some() || dropped > Some(0.0);
+        for size in sizes().filter(|size| *size != (26, 6)) {
             assert_eq!(
                 has_color(&scene.draw(size), error),
                 expected,
@@ -370,7 +436,7 @@ fn a_busy_graph_reaches_the_soft_red() {
 
 #[test]
 fn a_tiny_terminal_says_so() {
-    for size in [(20, 5), (23, 40), (100, 5)] {
+    for size in [(20, 5), (25, 40), (100, 5)] {
         let words = Scene::peak().text(size).replace('\n', " ");
 
         assert!(words.contains("Terminal too small"), "{size:?}: {words}");

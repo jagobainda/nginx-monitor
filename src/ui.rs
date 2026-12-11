@@ -30,10 +30,12 @@ pub struct View<'a> {
     pub palette: &'a Palette,
 }
 
+type Format = fn(Option<f64>) -> String;
+
 pub fn draw(frame: &mut Frame, view: &View) {
     let area = frame.area();
     let (width, height) = (area.width, area.height);
-    if width < 24 || height < 6 {
+    if width < 26 || height < 6 {
         let notice = Paragraph::new("Terminal too small").wrap(Wrap { trim: true });
         return frame.render_widget(notice, area);
     }
@@ -70,8 +72,7 @@ pub fn draw(frame: &mut Frame, view: &View) {
 
 fn compact(frame: &mut Frame, view: &View) {
     let (palette, metrics) = (view.palette, view.metrics);
-    let block =
-        panel("nginx-monitor", palette.border, palette.text).title_bottom(keys(view).centered());
+    let block = main_panel(view).title_bottom(keys(view).centered());
     let inner = block.inner(frame.area());
     frame.render_widget(block, frame.area());
 
@@ -79,32 +80,34 @@ fn compact(frame: &mut Frame, view: &View) {
     if metrics.error.is_some() {
         lines.push(fitting(problems(view, inner.width), inner.width));
     }
-    let labeled = |name, value| {
+    let labeled = |name, value, color| {
         let label = label(format!("{name:<11}"), palette);
-        Line::from(vec![label, strong(format!("{:<6}", short(value)), palette)])
+        Line::from(vec![label, bold(format!("{value:<6}"), color)])
     };
-    for (name, series) in [
-        ("requests/s", &metrics.requests),
-        ("active", &metrics.active),
-        ("new conn/s", &metrics.connections),
-        ("dropped/s", &metrics.dropped),
-    ] {
-        let mut line = labeled(name, series.current());
+    let dropped = alarm(metrics.dropped.current(), palette);
+    let rows: [(_, _, Format, _); 4] = [
+        ("requests/s", &metrics.requests, rate, palette.text),
+        ("active", &metrics.active, short, palette.text),
+        ("new conn/s", &metrics.connections, rate, palette.text),
+        ("dropped/s", &metrics.dropped, rate, dropped),
+    ];
+    for (name, series, format, color) in rows {
+        let mut line = labeled(name, format(series.current()), color);
         let room = inner.width.saturating_sub(line.width() as u16);
-        line.extend(fitting(statistics(series, palette), room));
+        line.extend(fitting(statistics(series, format, palette), room));
         lines.push(line);
     }
     let requests = metrics.status.map(|status| status.requests as f64);
-    lines.push(labeled("requests", requests));
-    lines.extend(states(view).map(|(name, value)| labeled(name, value)));
+    for (name, value) in [("requests", requests)].into_iter().chain(states(view)) {
+        lines.push(labeled(name, short(value), palette.text));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn header(frame: &mut Frame, area: Rect, view: &View) {
     let palette = view.palette;
     let interval = Line::styled(format!(" every {:?} ", view.interval), palette.muted);
-    let block =
-        panel("nginx-monitor", palette.border, palette.text).title_top(interval.right_aligned());
+    let block = main_panel(view).title_top(interval.right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -134,7 +137,7 @@ fn state(view: &View) -> Span<'static> {
     } else {
         ("● CONNECTING", palette.requests)
     };
-    Span::styled(text, Style::new().fg(color).bold())
+    bold(text, color)
 }
 
 fn problems(view: &View, width: u16) -> Vec<Line<'static>> {
@@ -162,6 +165,7 @@ fn requests(frame: &mut Frame, area: Rect, view: &View) {
         title: "requests/s",
         accent: view.palette.requests,
         series: &view.metrics.requests,
+        format: rate,
         head: if area.height < 10 { 1 } else { 4 },
         foot: 0,
     }
@@ -174,6 +178,7 @@ fn connections(frame: &mut Frame, area: Rect, view: &View) {
         title: "connections",
         accent,
         series: &view.metrics.active,
+        format: short,
         head: 1,
         foot: 3,
     }
@@ -200,32 +205,37 @@ fn new_connections(frame: &mut Frame, area: Rect, view: &View) {
         title: "new connections/s",
         accent: palette.new_connections,
         series: &metrics.connections,
+        format: rate,
         head: 1,
-        foot: 1,
+        foot: if is_roomy(area) { 3 } else { 1 },
     }
     .draw(frame, area, palette);
 
-    let dropped = |name, value| {
-        let color = if value > Some(0.0) {
-            palette.error
-        } else {
-            palette.muted
-        };
-        let figure = Span::styled(short(value), Style::new().fg(color).bold());
-        Line::from(vec![label(name, palette), figure])
-    };
+    let per_second = metrics.dropped.current();
     let total = metrics.status.map(|status| status.dropped() as f64);
-    let rate = dropped("dropped/s ", metrics.dropped.current());
-    let room = foot.width.saturating_sub(rate.width() as u16 + 1);
-    let total = fitting([dropped("total ", total)], room);
-    frame.render_widget(rate, foot);
-    frame.render_widget(total.right_aligned(), foot);
+    let per_second = bold(rate(per_second), alarm(per_second, palette));
+    let total = bold(short(total), alarm(total, palette));
+    if is_roomy(area) {
+        let rows = [("dropped/s", per_second), ("dropped total", total)];
+        for ((name, figure), row) in rows.into_iter().zip(foot.rows().skip(1)) {
+            frame.render_widget(label(name, palette), row);
+            frame.render_widget(Line::from(figure).right_aligned(), row);
+        }
+    } else {
+        let per_second = Line::from(vec![label("dropped/s ", palette), per_second]);
+        let totals = ["dropped total ", "total "]
+            .map(|name| Line::from(vec![label(name, palette), total.clone()]));
+        let room = foot.width.saturating_sub(per_second.width() as u16 + 1);
+        frame.render_widget(per_second, foot);
+        frame.render_widget(fitting(totals, room).right_aligned(), foot);
+    }
 }
 
 struct GraphPanel<'a> {
     title: &'static str,
     accent: Color,
     series: &'a Series,
+    format: Format,
     head: u16,
     foot: u16,
 }
@@ -243,7 +253,7 @@ impl GraphPanel<'_> {
         let room = area.width.saturating_sub(self.title.len() as u16 + 5);
         frame.render_widget(block.title_top(fitting(scales, room).right_aligned()), area);
 
-        let gap = u16::from(inner.height >= 10);
+        let gap = u16::from(is_roomy(area));
         let [head, _, body, _, foot] = Layout::vertical([
             Length(self.head),
             Length(gap),
@@ -252,15 +262,15 @@ impl GraphPanel<'_> {
             Length(self.foot),
         ])
         .areas(inner);
-        figures(frame, head, self.series, palette);
+        figures(frame, head, self.series, self.format, palette);
         graph::draw(&samples, top, palette, body, frame.buffer_mut());
         (foot, top)
     }
 }
 
-fn figures(frame: &mut Frame, area: Rect, series: &Series, palette: &Palette) {
-    let now = short(series.current());
-    let [both, maximum] = statistics(series, palette);
+fn figures(frame: &mut Frame, area: Rect, series: &Series, format: Format, palette: &Palette) {
+    let now = format(series.current());
+    let [both, maximum] = statistics(series, format, palette);
     let (now, statistics) = if area.height > 1 {
         let average = Line::from(both.spans[..2].to_vec());
         (
@@ -336,6 +346,15 @@ fn keys(view: &View) -> Line<'static> {
     ])
 }
 
+fn main_panel(view: &View) -> Block<'static> {
+    let palette = view.palette;
+    let border = match view.metrics.error {
+        Some(_) => palette.error,
+        None => palette.border,
+    };
+    panel("nginx-monitor", border, palette.text)
+}
+
 fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
@@ -347,9 +366,9 @@ fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
         .padding(Padding::horizontal(1))
 }
 
-fn statistics(series: &Series, palette: &Palette) -> [Line<'static>; 2] {
+fn statistics(series: &Series, format: Format, palette: &Palette) -> [Line<'static>; 2] {
     let [average, maximum] = [series.average(), series.maximum()]
-        .map(|value| strong(format!("{:>4}", short(value)), palette));
+        .map(|value| strong(format!("{:>4}", format(value)), palette));
     let both = vec![
         label("avg ", palette),
         average,
@@ -371,7 +390,23 @@ fn label(text: impl Into<Cow<'static, str>>, palette: &Palette) -> Span<'static>
 }
 
 fn strong(text: String, palette: &Palette) -> Span<'static> {
-    Span::styled(text, Style::new().fg(palette.text).bold())
+    bold(text, palette.text)
+}
+
+fn bold(text: impl Into<Cow<'static, str>>, color: Color) -> Span<'static> {
+    Span::styled(text, Style::new().fg(color).bold())
+}
+
+fn alarm(dropped: Option<f64>, palette: &Palette) -> Color {
+    if dropped > Some(0.0) {
+        palette.error
+    } else {
+        palette.muted
+    }
+}
+
+fn is_roomy(area: Rect) -> bool {
+    area.height >= 12
 }
 
 fn large(figure: &str, palette: &Palette) -> Paragraph<'static> {
@@ -413,6 +448,13 @@ fn bar(value: f64, top: f64, width: u16) -> String {
 
 fn unknown() -> String {
     "–".to_string()
+}
+
+fn rate(value: Option<f64>) -> String {
+    match value {
+        Some(value) if value < 99.95 => format!("{value:.1}"),
+        _ => short(value),
+    }
 }
 
 fn short(value: Option<f64>) -> String {

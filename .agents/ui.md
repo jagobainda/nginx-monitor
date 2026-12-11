@@ -9,7 +9,7 @@ per row. The layout is chosen from the size in cells:
 
 | Condition, first match wins | Layout |
 |---|---|
-| narrower than 24 or shorter than 6 | `Terminal too small` notice |
+| narrower than 26 or shorter than 6 | `Terminal too small` notice |
 | narrower than 50 or shorter than 24 | Compact: figures only |
 | columns / rows ≥ 2.6 | Wide: two columns |
 | columns / rows < 1.4 | Tall: one column |
@@ -41,8 +41,8 @@ Tall stacks the three panels. Header, totals and footer keep their place.
 ## Content
 
 - **Header**: state (`● CONNECTING`, `● LIVE`, `● PAUSED`, `● DOWN`), URL
-  without its query, and interval. When down, the problem and the age of the
-  last valid reading.
+  without its query, and interval. When down, a red border, the problem and
+  the age of the last valid reading.
 - **requests/s**: current, average and maximum of the session.
 - **connections**: active now, average and maximum; bars for reading, writing
   and waiting.
@@ -51,7 +51,8 @@ Tall stacks the three panels. Header, totals and footer keep their place.
 - **totals**: accepted, handled, requests and requests per connection, counted
   by nginx since it started.
 
-A value that is not known yet is `–`, never `0`.
+A value that is not known yet is `–`, never `0`. Rates below 100 always have one
+decimal.
 
 ## Graphs
 
