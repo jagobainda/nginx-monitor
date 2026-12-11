@@ -1,6 +1,6 @@
 # nginx-monitor
 
-A small Rust terminal monitor for nginx `stub_status`.
+A small Rust terminal monitor for nginx.
 
 | When | Read |
 |---|---|
@@ -17,4 +17,5 @@ A small Rust terminal monitor for nginx `stub_status`.
 | Changing HTTP requests or `--url` | [ADR-0007 HTTP safety](.agents/adr/ADR-0007-http-safety.md) |
 | Changing the data source or the log reader | [ADR-0008 Data source](.agents/adr/ADR-0008-data-source.md) |
 | Changing the settings file | [ADR-0009 Settings](.agents/adr/ADR-0009-settings.md) |
+| Changing the requests in progress | [ADR-0010 Requests in progress](.agents/adr/ADR-0010-requests-in-progress.md) |
 | Installing or using the program | [README](README.md) |

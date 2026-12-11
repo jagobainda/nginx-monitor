@@ -8,6 +8,7 @@ Accepted
 
 `stub_status` gives instant values and counters since nginx started. Polling it
 changes it: the answer already counts the monitor's own connection and request.
+What a log gives instead is in [ADR-0008](ADR-0008-data-source.md).
 
 ## Decision
 
@@ -25,7 +26,8 @@ changes it: the answer already counts the monitor's own connection and request.
   backwards discards it, because it is unknown how many own requests nginx
   counted or nginx has restarted. The next reading sets a new one.
 - The average weighs each rate by its duration. The maximum is the highest
-  rate between two readings. The active average is the mean of its readings.
+  rate between two readings. The average of the active connections, or of the
+  requests in progress, is the mean of its readings.
 - A failed poll leaves a gap in the graphs and keeps the last valid figures.
 - Accepted connections are shown as nginx reports them, since nginx started.
 - Pausing freezes a copy of the state; polling goes on, so nothing is lost.

@@ -21,7 +21,10 @@ look like btop. The server may have very little traffic.
   and 256 colors otherwise, as SSH seldom forwards `COLORTERM`.
 - `NO_COLOR` applies to `auto`; an explicit `--color` prevails.
 - Of the totals of nginx only the accepted connections are shown, in the
-  header, so the graphs get the space.
+  header, so the graphs get the space. With `file`, the finished requests are
+  on the border of their panel.
+- The source is in the title of the header, which fits at every size, so the
+  panels do not repeat it.
 - Settings are a window over the monitor, so their effect is seen at once.
 
 ## Alternatives
