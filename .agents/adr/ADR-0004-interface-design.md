@@ -20,6 +20,9 @@ look like btop. The server may have very little traffic.
 - `--color auto` uses truecolor when `COLORTERM` says so or in Windows Terminal,
   and 256 colors otherwise, as SSH seldom forwards `COLORTERM`.
 - `NO_COLOR` applies to `auto`; an explicit `--color` prevails.
+- Of the totals of nginx only the accepted connections are shown, in the
+  header, so the graphs get the space.
+- Settings are a window over the monitor, so their effect is seen at once.
 
 ## Alternatives
 

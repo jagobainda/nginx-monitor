@@ -21,7 +21,8 @@ wide, 50×60 tall, 30×8 compact.
 ## Square layout
 
 ```text
-╭ nginx-monitor ──────────────────────────╮  header, 3 rows
+╭ nginx-monitor ─────────── − every 1s + ─╮  header, 3 rows
+│ ● LIVE  http://…        accepted 12,580 │
 ╰─────────────────────────────────────────╯
 ╭ requests/s ─────────────────────────────╮  40 % of the height
 │ figures, then the graph                 │
@@ -30,29 +31,87 @@ wide, 50×60 tall, 30×8 compact.
 │ figures, graph,    ││ figures, graph,   │
 │ R / W / W bars     ││ dropped           │
 ╰────────────────────╯╰───────────────────╯
-╭ totals ─────────────────────────────────╮  3 rows, 4 below 66 columns
-╰─────────────────────────────────────────╯
- q quit   space pause                        1 row
+ q quit   space pause   m settings   ←→ interval   1 row
 ```
 
 Wide puts requests on the left and the other two panels stacked on the right.
-Tall stacks the three panels. Header, totals and footer keep their place.
+Tall stacks the three panels. Header and footer keep their place.
+
+## Sections
+
+Each of the three panels can be hidden. The visible ones share the whole space
+between the header and the footer, in the same order:
+
+| Visible | Wide | Square and tall |
+|---|---|---|
+| three | as above | as above |
+| two | two columns of the same width | two rows of the same height |
+| one | all the space | all the space |
+
+Compact leaves out the rows of the hidden sections.
 
 ## Content
 
-- **Header**: state (`● CONNECTING`, `● LIVE`, `● PAUSED`, `● DOWN`), URL
-  without its query, and interval. When down, a red border, the problem and
-  the age of the last valid reading.
+- **Header border**: `− every 1s +`, with the value bold and bright and the
+  signs in the soft red of the gradient. Without room, ` − 1s + `, then
+  nothing.
+- **Header**: state (`● CONNECTING`, `● LIVE`, `● PAUSED`, `● DOWN`), what is
+  being read and, on the right under the interval, the accepted connections.
+  What is being read is the URL without its query or the path of the log; it
+  is cut to leave room for the rest.
+- **Accepted**: `accepted 12,580`, counted by nginx since it started. With the
+  `file` source, `accepted 342 this session`.
+- **Problems**: while there is one, a red border, and the problem and the age
+  of the last valid reading in the place of the accepted connections. The state
+  is `● DOWN` only if it affects the chosen source.
 - **requests/s**: current, average and maximum of the session.
 - **connections**: active now, average and maximum; bars for reading, writing
   and waiting.
 - **new connections/s**: current, average and maximum; dropped per second and
   dropped in total.
-- **totals**: accepted, handled, requests and requests per connection, counted
-  by nginx since it started.
+- With the `file` source, the connections panel and the dropped connections
+  carry `all nginx`, because they still come from the endpoint.
 
 A value that is not known yet is `–`, never `0`. Rates below 100 always have one
 decimal.
+
+## Settings menu
+
+`m` opens a window centered over the monitor, which stays alive behind.
+
+```text
+╭ settings ─────────────────────╮
+│ sections                      │
+│ › ● requests/s                │
+│   ● connections               │
+│   ○ new connections/s         │
+│                               │
+│ source                        │
+│   endpoint                    │
+│                               │
+│ ↑↓ move  space change  m close│
+╰───────────────────────────────╯
+```
+
+Four rows can be selected: the three sections and the source, which alternates
+between `endpoint` and `file`. The last visible section cannot be hidden. If
+the settings cannot be saved, the menu says so. In a small window it drops the
+headings and the help; it always fits where the terminal is not too small.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `q`, `Ctrl+C` | quit |
+| `Esc` | close the menu, or quit if it is closed |
+| `space` | pause and resume; in the menu, change |
+| `Enter` | in the menu, change |
+| `m` | open and close the menu |
+| `↑` `↓` | in the menu, move |
+| `←` `→`, `-` `+` | shorten and lengthen the interval |
+
+The interval goes through 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600,
+1800 and 3600 seconds; from any other value, to the nearest one on that side.
 
 ## Graphs
 
