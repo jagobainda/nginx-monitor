@@ -171,6 +171,7 @@ impl App {
             (KeyCode::Char('c'), _) if modifiers == KeyModifiers::CONTROL => {
                 return ControlFlow::Break(());
             }
+            (KeyCode::Char(' '), _) if !modifiers.is_empty() => {}
             (KeyCode::Char('m'), menu) => *menu = menu.is_none().then(Menu::default),
             (KeyCode::Up, Some(menu)) => menu.up(),
             (KeyCode::Down, Some(menu)) => menu.down(),
@@ -430,6 +431,28 @@ mod tests {
         assert!(app.menu.is_none() && app.frozen.is_some());
         let _ = press(&mut app, &[SPACE]);
         assert!(app.frozen.is_none());
+    }
+
+    #[test]
+    fn only_space_alone_pauses_or_changes() {
+        let (mut app, _changes) = app();
+        let held = [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ];
+
+        for modifiers in held {
+            assert!(app.press(SPACE, modifiers).is_continue());
+        }
+        let _ = press(&mut app, &[MENU]);
+        for modifiers in held {
+            assert!(app.press(SPACE, modifiers).is_continue());
+        }
+
+        assert!(app.frozen.is_none() && app.menu.is_some());
+        assert_eq!(app.config, Config::default());
     }
 
     #[test]
