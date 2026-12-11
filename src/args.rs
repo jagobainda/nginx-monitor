@@ -17,7 +17,13 @@ Options:
 Keys:
   q, Esc, Ctrl+C  quit
   space           pause
+  ←, →, -, +      shorten or lengthen the interval
 ";
+
+const INTERVALS_MS: [u64; 14] = [
+    100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000,
+    3_600_000,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorChoice {
@@ -64,6 +70,16 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         }
     }
     Ok(Command::Run(config))
+}
+
+pub fn shorter(interval: Duration) -> Option<Duration> {
+    let steps = INTERVALS_MS.map(Duration::from_millis);
+    steps.into_iter().rfind(|step| *step < interval)
+}
+
+pub fn longer(interval: Duration) -> Option<Duration> {
+    let steps = INTERVALS_MS.map(Duration::from_millis);
+    steps.into_iter().find(|step| *step > interval)
 }
 
 fn parse_url(value: String) -> Result<String, String> {
@@ -188,6 +204,35 @@ mod tests {
         }
         for value in ["0.09", "3600.1", "0", "-1", "NaN", "inf", "one", ""] {
             assert!(parse_all(&["--interval", value]).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_interval_goes_through_every_step_and_stops_at_the_ends() {
+        let seconds = [
+            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
+        ];
+        let steps = seconds.map(Duration::from_secs_f64);
+
+        for pair in steps.windows(2) {
+            assert_eq!(longer(pair[0]), Some(pair[1]));
+            assert_eq!(shorter(pair[1]), Some(pair[0]));
+        }
+        assert_eq!(shorter(steps[0]), None);
+        assert_eq!(longer(steps[13]), None);
+    }
+
+    #[test]
+    fn the_interval_goes_from_any_value_to_the_nearest_step() {
+        for (from, down, up) in [
+            (150, 100, 200),
+            (2500, 2000, 5000),
+            (3_599_999, 1_800_000, 3_600_000),
+        ] {
+            let [from, down, up] = [from, down, up].map(Duration::from_millis);
+
+            assert_eq!(shorter(from), Some(down));
+            assert_eq!(longer(from), Some(up));
         }
     }
 

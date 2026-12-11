@@ -3,13 +3,13 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     process::Command,
-    sync::mpsc,
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
 
 use nginx_monitor::{
-    fetch::{agent, fetch, poll},
+    fetch::{Change, agent, fetch, poll},
     status::Status,
 };
 
@@ -27,6 +27,8 @@ const STATUS: Status = Status {
     writing: 1,
     waiting: 1,
 };
+
+type Reading = (Instant, Result<Status, String>);
 
 const SHORT: Duration = Duration::from_millis(300);
 const LONG: Duration = Duration::from_secs(10);
@@ -78,6 +80,24 @@ fn ok(body: &str) -> String {
         "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     )
+}
+
+fn serve_pages() -> String {
+    serve(|mut stream| {
+        read_request(&mut stream);
+        let _ = stream.write_all(ok(PAGE).as_bytes());
+    })
+}
+
+fn polling(url: String, interval: Duration) -> (Sender<Change>, Receiver<Reading>) {
+    let (change, changes) = mpsc::channel();
+    let (sender, readings) = mpsc::channel();
+    thread::spawn(move || {
+        poll(&url, interval, &changes, |at, result| {
+            let _ = sender.send((at, result));
+        });
+    });
+    (change, readings)
 }
 
 fn error(text: &str) -> Result<Status, String> {
@@ -267,16 +287,11 @@ fn polling_waits_a_whole_interval_after_a_slow_answer() {
         delay = Duration::ZERO;
         let _ = stream.write_all(ok(PAGE).as_bytes());
     });
-    let (sender, receiver) = mpsc::channel();
 
-    thread::spawn(move || {
-        poll(&url, interval, |at, _| {
-            let _ = sender.send(at);
-        });
-    });
+    let (_change, readings) = polling(url, interval);
 
-    let slow = receiver.recv().unwrap();
-    let next = receiver.recv().unwrap();
+    let (slow, _) = readings.recv().unwrap();
+    let (next, _) = readings.recv().unwrap();
     assert!(next - slow >= interval);
 }
 
@@ -292,16 +307,63 @@ fn polling_survives_failures() {
         };
         let _ = stream.write_all(response.as_bytes());
     });
-    let (sender, receiver) = mpsc::channel();
 
-    thread::spawn(move || {
-        poll(&url, Duration::from_millis(50), |at, result| {
-            let _ = sender.send((at, result));
-        });
-    });
+    let (_change, readings) = polling(url, Duration::from_millis(50));
 
-    let readings: Vec<_> = receiver.iter().take(3).collect();
-    let (instants, results): (Vec<_>, Vec<_>) = readings.into_iter().unzip();
+    let (instants, results): (Vec<_>, Vec<_>) = readings.iter().take(3).unzip();
     assert_eq!(results, [Ok(STATUS), error("HTTP 503"), Ok(STATUS)]);
     assert!(instants.is_sorted());
+}
+
+#[test]
+fn a_shorter_interval_ends_a_long_wait() {
+    let (change, readings) = polling(serve_pages(), LONG);
+    let (first, _) = readings.recv().unwrap();
+
+    change.send(Change::Interval(SHORT)).unwrap();
+
+    let (second, _) = readings.recv_timeout(LONG / 2).unwrap();
+    assert!(second - first >= SHORT);
+}
+
+#[test]
+fn a_longer_interval_counts_from_the_last_answer() {
+    let (change, readings) = polling(serve_pages(), SHORT);
+    let (first, _) = readings.recv().unwrap();
+
+    change.send(Change::Interval(SHORT * 3)).unwrap();
+
+    let (second, _) = readings.recv().unwrap();
+    assert!(second - first >= SHORT * 3);
+}
+
+#[test]
+fn many_changes_bring_neither_bursts_nor_delays() {
+    let shortest = Duration::from_millis(100);
+    let (change, readings) = polling(serve_pages(), LONG);
+    let started = Instant::now();
+
+    while started.elapsed() < SHORT * 5 {
+        for interval in [shortest * 2, shortest] {
+            change.send(Change::Interval(interval)).unwrap();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    let instants: Vec<_> = readings.try_iter().map(|(at, _)| at).collect();
+    assert!(instants.len() >= 3, "{}", instants.len());
+    for pair in instants.windows(2) {
+        assert!(pair[1] - pair[0] >= shortest);
+    }
+}
+
+#[test]
+fn polling_ends_when_nobody_can_change_it() {
+    let (change, changes) = mpsc::channel();
+    drop(change);
+    let mut readings = 0;
+
+    poll(&serve_pages(), LONG, &changes, |_, _| readings += 1);
+
+    assert_eq!(readings, 1);
 }

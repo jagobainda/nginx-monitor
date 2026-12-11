@@ -27,6 +27,7 @@ struct Scene {
     now: Instant,
     paused: bool,
     url: &'static str,
+    interval: Duration,
 }
 
 impl Scene {
@@ -36,6 +37,7 @@ impl Scene {
             now: Instant::now(),
             paused: false,
             url: "http://127.0.0.1:8080/nginx_status",
+            interval: Duration::from_secs(1),
         }
     }
 
@@ -96,7 +98,7 @@ impl Scene {
         let view = View {
             metrics: &self.metrics,
             url: self.url,
-            interval: Duration::from_secs(1),
+            interval: self.interval,
             paused: self.paused,
             now: self.now,
             palette: &palette,
@@ -158,7 +160,7 @@ fn full_layouts_show_everything() {
                 &scene.text(size),
                 &[
                     " nginx-monitor ",
-                    " every 1s ",
+                    " − every 1s + ",
                     " requests/s ",
                     " connections ",
                     " new connections/s ",
@@ -168,6 +170,7 @@ fn full_layouts_show_everything() {
                     "dropped/s ",
                     "q quit",
                     "space ",
+                    "←→ interval",
                 ],
                 &format!("{name} {size:?}"),
             );
@@ -186,6 +189,33 @@ fn compact_layouts_show_the_figures() {
             );
         }
     }
+}
+
+#[test]
+fn the_interval_is_shortened_where_it_does_not_fit() {
+    let mut scene = Scene::live(50, 0);
+
+    for (size, expected) in [((49, 60), "─ − every 1s + ╮"), ((26, 6), "─ − 1s + ╮")] {
+        assert_contains(&scene.text(size), &[expected], expected);
+    }
+
+    scene.interval = Duration::from_millis(100);
+    assert_contains(&scene.text((30, 8)), &["─ − 100ms + ╮"], "30x8");
+    assert!(!scene.text((26, 6)).contains("100ms"));
+}
+
+#[test]
+fn the_interval_stands_out() {
+    let palette = palette();
+    let buffer = Scene::live(50, 0).draw((100, 50));
+    let color = |symbol| {
+        let mut border = buffer.content[..100].iter();
+        border.find(|cell| cell.symbol() == symbol).unwrap().fg
+    };
+
+    assert_eq!(color("−"), palette.gradient(1.0));
+    assert_eq!(color("1"), palette.text);
+    assert_eq!(color("+"), palette.gradient(1.0));
 }
 
 #[test]
@@ -458,9 +488,11 @@ fn low_traffic_stays_low_and_green() {
 #[test]
 fn a_busy_graph_reaches_the_soft_red() {
     let buffer = Scene::live(50, 0).draw((100, 50));
+    let soft_red = palette().gradient(1.0);
+    let below_header = &buffer.content[300..];
 
     assert!(has_color(&buffer, palette().gradient(0.0)));
-    assert!(has_color(&buffer, palette().gradient(1.0)));
+    assert!(below_header.iter().any(|cell| cell.fg == soft_red));
 }
 
 #[test]

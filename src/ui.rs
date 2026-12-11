@@ -45,7 +45,8 @@ pub fn draw(frame: &mut Frame, view: &View) {
 
     let [top, middle, footer] = Layout::vertical([Length(3), Fill(1), Length(1)]).areas(area);
     header(frame, top, view);
-    frame.render_widget(keys(view), footer.inner(Margin::new(1, 0)));
+    let footer = footer.inner(Margin::new(1, 0));
+    frame.render_widget(keys(view, footer.width), footer);
 
     let ratio = f32::from(width) / f32::from(height);
     let halves = [Fill(1), Fill(1)];
@@ -69,9 +70,11 @@ pub fn draw(frame: &mut Frame, view: &View) {
 
 fn compact(frame: &mut Frame, view: &View) {
     let (palette, metrics) = (view.palette, view.metrics);
-    let block = main_panel(view).title_bottom(keys(view).centered());
-    let inner = block.inner(frame.area());
-    frame.render_widget(block, frame.area());
+    let area = frame.area();
+    let block = main_panel(view, area.width);
+    let block = block.title_bottom(keys(view, area.width - 2).centered());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
     let state = state(view);
     let room = inner.width.saturating_sub(state.width() as u16 + 2);
@@ -105,8 +108,7 @@ fn compact(frame: &mut Frame, view: &View) {
 
 fn header(frame: &mut Frame, area: Rect, view: &View) {
     let palette = view.palette;
-    let interval = Line::styled(format!(" every {:?} ", view.interval), palette.muted);
-    let block = main_panel(view).title_top(interval.right_aligned());
+    let block = main_panel(view, area.width);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -257,7 +259,7 @@ impl GraphPanel<'_> {
         let scale = short(Some(top));
         let scales = [format!(" scale {scale} "), format!(" {scale} ")]
             .map(|text| Line::from(label(text, palette)));
-        let room = area.width.saturating_sub(self.title.len() as u16 + 5);
+        let room = border_room(self.title, area.width);
         frame.render_widget(block.title_top(fitting(scales, room).right_aligned()), area);
 
         let gap = u16::from(is_roomy(area));
@@ -302,24 +304,42 @@ fn states(view: &View) -> [(&'static str, Option<f64>); 3] {
     ]
 }
 
-fn keys(view: &View) -> Line<'static> {
+fn keys(view: &View, width: u16) -> Line<'static> {
     let palette = view.palette;
-    let pause = if view.paused { " resume " } else { " pause " };
-    Line::from(vec![
-        strong(" q".to_string(), palette),
-        label(" quit   ", palette),
-        strong("space".to_string(), palette),
-        label(pause, palette),
-    ])
+    let pause = if view.paused { "resume" } else { "pause" };
+    let hints = [("q", "quit"), ("space", pause), ("←→", "interval")].map(|(key, action)| {
+        vec![
+            strong(format!(" {key}"), palette),
+            label(format!(" {action} "), palette),
+        ]
+    });
+    let lines = (1..=hints.len()).rev();
+    let lines = lines.map(|count| Line::from(hints[..count].join(&Span::raw(" "))));
+    fitting(lines, width)
 }
 
-fn main_panel(view: &View) -> Block<'static> {
+fn interval(view: &View) -> [Line<'static>; 2] {
+    let palette = view.palette;
+    let sign = |text| Span::styled(text, palette.gradient(1.0));
+    ["every ", ""].map(|every| {
+        Line::from(vec![
+            sign(" − "),
+            label(every, palette),
+            strong(format!("{:?}", view.interval), palette),
+            sign(" + "),
+        ])
+    })
+}
+
+fn main_panel(view: &View, width: u16) -> Block<'static> {
     let palette = view.palette;
     let border = match view.metrics.error {
         Some(_) => palette.error,
         None => palette.border,
     };
-    panel("nginx-monitor", border, palette.text)
+    let title = "nginx-monitor";
+    let interval = fitting(interval(view), border_room(title, width));
+    panel(title, border, palette.text).title_top(interval.right_aligned())
 }
 
 fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
@@ -331,6 +351,10 @@ fn panel(title: &str, border: Color, accent: Color) -> Block<'_> {
             Style::new().fg(accent).bold(),
         ))
         .padding(Padding::horizontal(1))
+}
+
+fn border_room(title: &str, width: u16) -> u16 {
+    width.saturating_sub(title.len() as u16 + 5)
 }
 
 fn statistics(series: &Series, format: Format, palette: &Palette) -> [Line<'static>; 2] {
