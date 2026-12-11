@@ -21,7 +21,7 @@ wide, 50×60 tall, 30×8 compact.
 ## Square layout
 
 ```text
-╭ nginx-monitor ─────────── − every 1s + ─╮  header, 3 rows
+╭ nginx-monitor · endpoint ─ − every 1s + ╮  header, 3 rows
 │ ● LIVE  http://…        accepted 12,580 │
 ╰─────────────────────────────────────────╯
 ╭ requests/s ─────────────────────────────╮  40 % of the height
@@ -50,11 +50,15 @@ between the header and the footer, in the same order:
 
 Compact leaves out the rows of the hidden sections.
 
+When the log has no requests in progress, their section is hidden as well. If
+no other is visible, requests/s is shown.
+
 ## Content
 
-- **Header border**: `− every 1s +`, with the value bold and bright and the
-  signs in the soft red of the gradient. Without room, ` − 1s + `, then
-  nothing.
+- **Header border**: the source, as `nginx-monitor · file`, or only `file` where
+  it does not fit beside the interval; and `− every 1s +`, with the value bold
+  and bright and the signs in the soft red of the gradient. Without room,
+  ` − 1s + `, then nothing.
 - **Header**: state (`● CONNECTING`, `● LIVE`, `● PAUSED`, `● DOWN`), what is
   being read and, on the right under the interval, the accepted connections.
   What is being read is the URL without its query or the path of the log; it
@@ -62,16 +66,15 @@ Compact leaves out the rows of the hidden sections.
 - **Accepted**: `accepted 12,580`, counted by nginx since it started. With the
   `file` source, `accepted 342 this session`.
 - **Problems**: while there is one, a red border, and the problem and the age
-  of the last valid reading in the place of the accepted connections. The state
-  is `● DOWN` only if it affects the chosen source.
+  of the last valid reading in the place of the accepted connections.
 - **requests/s**: current, average and maximum of the session.
 - **connections**: active now, average and maximum; bars for reading, writing
-  and waiting.
-- **new connections/s**: current, average and maximum; dropped per second and
-  dropped in total.
-- With the `file` source, the connections panel and the dropped connections
-  carry `all nginx`, because they still come from the endpoint. Compact has no
-  room for it.
+  and waiting. With the `file` source it is **in progress**, without bars, and
+  on its bottom border `12,580 finished`, those of the session.
+- **new connections/s**: current, average and maximum; with the `endpoint`
+  source, dropped per second and dropped in total.
+- When the log counts requests at their end, the bottom border of each panel
+  says `counted at the end`; compact says it in its last row.
 
 A value that is not known yet is `–`, never `0`. Rates below 100 always have one
 decimal.

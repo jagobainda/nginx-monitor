@@ -1,9 +1,9 @@
 # nginx-monitor
 
-A small and pretty terminal monitor for the live data of nginx `stub_status`:
-requests per second, connections and dropped connections, for all of nginx or
-only for the paths you choose. One static binary, nothing else to install on
-the server.
+A small and pretty terminal monitor for nginx: requests per second, connections
+and dropped connections of everything it serves, or requests per second and
+requests in progress of only the paths you choose. One static binary, nothing
+else to install on the server.
 
 ## Configure nginx
 
@@ -57,10 +57,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 | Option | Meaning | Default |
 |---|---|---|
 | `--url URL` | `stub_status` page, `http://` only | `http://127.0.0.1:8080/nginx_status` |
-| `--source SOURCE` | where requests are read from, `endpoint` or `file` | `endpoint` |
+| `--source SOURCE` | where everything is read from, `endpoint` or `file` | `endpoint` |
 | `--log PATH` | log of the `file` source | `/var/log/nginx/nginx-monitor.log` |
 | `--interval SECONDS` | pause between readings, 0.1 to 3600 | `1` |
-| `--sections LIST` | sections shown: `requests`, `connections`, `new-connections` | all, separated by commas |
+| `--sections LIST` | sections shown: `requests`, `connections` (or requests in progress), `new-connections` | all, separated by commas |
 | `--color MODE` | `auto`, `truecolor` or `256` | `auto` |
 | `--help` | show the help | |
 | `--version` | show the version | |
@@ -82,18 +82,29 @@ Over SSH `auto` usually means 256 colors, because `COLORTERM` is seldom
 forwarded; `--color truecolor` gives smoother gradients. `NO_COLOR` turns
 colors off in `auto`.
 
-The monitor leaves its own requests out of the rates, and its own connection
-out of the active and writing figures. The accepted connections are those of
-nginx since it started.
+With `endpoint`, the monitor leaves its own requests out of the rates, and its
+own connection out of the active and writing figures. The accepted connections
+are those of nginx since it started.
 
 ## Monitor only some paths
 
-`stub_status` counts everything nginx serves. To count only some paths, let
-nginx write a log with just those requests, for example in
+`stub_status` counts everything nginx serves. To follow only some paths, for
+example some downloads, let nginx write a log with just those requests and run:
+
+```sh
+nginx-monitor --source file
+```
+
+Everything then comes from the log, and `stub_status` is not needed. nginx
+writes one line when a request starts and another when it ends, so the monitor
+knows how many are in progress.
+
+Choose the paths in the `http` block, for example in
 `/etc/nginx/conf.d/00-nginx-monitor.conf`:
 
 ```nginx
-log_format nginx_monitor '$msec $connection';
+log_format nginx_monitor_start '$msec $connection + $request_id $pid';
+log_format nginx_monitor '$msec $connection - $request_id $pid';
 
 map $request_filename $nginx_monitor_log {
     default 0;
@@ -104,18 +115,54 @@ map $request_filename $nginx_monitor_log {
 access_log /var/log/nginx/nginx-monitor.log nginx_monitor if=$nginx_monitor_log;
 ```
 
-The first expression that matches decides. Check that `nginx.conf` already has
-an `access_log` of its own, or this one would replace the default log. An
-`access_log` inside a `server` or a `location` replaces the inherited ones, so
-repeat the last line next to each one that serves those paths. Do not add
-`buffer`, and make sure that your user can read the log, usually by being in
-the `adm` group. Check it and reload nginx as above, and then run:
+In each `server` that serves them, the `if` before anything else:
 
-```sh
-nginx-monitor --source file
+```nginx
+if ($uri = /_nginx_monitor_start) { break; }
+
+location = /_nginx_monitor_start {
+    internal;
+    log_subrequest on;
+    access_log /var/log/nginx/nginx-monitor.log nginx_monitor_start if=$nginx_monitor_log;
+    return 204;
+}
 ```
 
-Requests and new connections now come from the log, and `accepted` counts the
-connections of the session. The connections panel and the dropped connections
-are still those of all nginx. nginx writes a request when it ends, so a long
-download counts at its end.
+And in each `location` that serves them:
+
+```nginx
+set $nginx_monitor_now $nginx_monitor_log;
+mirror /_nginx_monitor_start;
+mirror_request_body off;
+```
+
+Then check it and reload nginx as above. Some details matter:
+
+- In the `map`, the first expression that matches decides.
+- `nginx.conf` must already have an `access_log` of its own, or this one would
+  replace the default log.
+- An `access_log` inside a `server` or a `location` replaces the inherited ones,
+  so repeat the last line of the `http` block next to each one that serves those
+  paths or their `error_page`, and in the place of each `access_log off`. Without
+  it requests start and never end.
+- The `set` must be in the `location` that serves the file, and repeated in the
+  ones nested in it: it decides with the path of the request before the `mirror`
+  changes it.
+- Do not add `buffer`, which delays the lines.
+- Your user must be able to read the log, usually by being in the `adm` group.
+
+The monitor must run on the machine of nginx, not in a container: it forgets the
+requests of a worker that is no longer running, and those that started more than
+24 hours ago.
+
+### Without the requests in progress
+
+A simpler log, with nothing in the `server` or `location` blocks, also works:
+
+```nginx
+log_format nginx_monitor '$msec $connection';
+```
+
+The `map` and the `access_log` are the same. A request is then counted when it
+ends, so a long download counts at its end, and there is no panel of requests in
+progress.
