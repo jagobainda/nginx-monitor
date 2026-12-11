@@ -50,7 +50,9 @@ another format are not counted, and it is an error if the last one is invalid.
 
 ## Consequences
 
-nginx writes a request when it ends, so a long download counts at its end. A
-rotated file that has already grown past the previous position is not detected.
-After nginx restarts its connection numbers start over, so some new connections
-may look already seen.
+nginx writes a request when it ends, so a long download counts at its end.
+Lines written between the last reading and a rotation are lost, and a rotated
+file that has already grown past the previous position is not detected. After
+nginx restarts its connection numbers start over, so some new connections may
+look already seen. HTTP/3 gives every request its own number, so there requests
+and new connections are the same.
