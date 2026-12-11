@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "nginx-monitor"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "ratatui",

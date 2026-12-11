@@ -31,23 +31,26 @@ curl http://127.0.0.1:8080/nginx_status
 
 ## Install
 
-Build the Linux binary with Rust 1.95 or later, on Windows or Linux:
+On any x86_64 Linux server:
+
+```sh
+curl -fLO https://github.com/jagobainda/nginx-monitor/releases/latest/download/nginx-monitor-linux-x86_64
+curl -fLO https://github.com/jagobainda/nginx-monitor/releases/latest/download/nginx-monitor-linux-x86_64.sha256
+sha256sum -c nginx-monitor-linux-x86_64.sha256
+install -D -m 755 nginx-monitor-linux-x86_64 ~/.local/bin/nginx-monitor
+```
+
+To build it instead, with Rust 1.95 or later on Windows or Linux:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-Copy it to the server:
-
-```sh
-scp target/x86_64-unknown-linux-musl/release/nginx-monitor user@server:
-```
-
 ## Use
 
 ```sh
-./nginx-monitor
+~/.local/bin/nginx-monitor
 ```
 
 | Option | Meaning | Default |
