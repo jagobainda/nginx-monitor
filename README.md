@@ -104,11 +104,12 @@ map $request_filename $nginx_monitor_log {
 access_log /var/log/nginx/nginx-monitor.log nginx_monitor if=$nginx_monitor_log;
 ```
 
-The first expression that matches decides. An `access_log` inside a `server` or
-a `location` replaces the inherited ones, so repeat the last line next to each
-one that serves those paths. Do not add `buffer`, and make sure that your user
-can read the log, usually by being in the `adm` group. Check it and reload
-nginx as above, and then run:
+The first expression that matches decides. Check that `nginx.conf` already has
+an `access_log` of its own, or this one would replace the default log. An
+`access_log` inside a `server` or a `location` replaces the inherited ones, so
+repeat the last line next to each one that serves those paths. Do not add
+`buffer`, and make sure that your user can read the log, usually by being in
+the `adm` group. Check it and reload nginx as above, and then run:
 
 ```sh
 nginx-monitor --source file
