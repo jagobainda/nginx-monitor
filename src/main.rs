@@ -442,14 +442,14 @@ mod tests {
 
         for modifiers in held {
             assert!(app.press(SPACE, modifiers).is_continue());
+            assert!(app.frozen.is_none(), "{modifiers:?}");
         }
         let _ = press(&mut app, &[MENU]);
         for modifiers in held {
             assert!(app.press(SPACE, modifiers).is_continue());
+            assert!(app.menu.is_some(), "{modifiers:?}");
+            assert_eq!(app.config, Config::default(), "{modifiers:?}");
         }
-
-        assert!(app.frozen.is_none() && app.menu.is_some());
-        assert_eq!(app.config, Config::default());
     }
 
     #[test]
