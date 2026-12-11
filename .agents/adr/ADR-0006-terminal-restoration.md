@@ -18,6 +18,10 @@ cursor, ignoring errors. It runs when the loop ends, in the panic hook and in
 the `ctrlc` handler. The hook and the handler then exit the process, so they
 also cover the fetch and input threads. A drawing error ends the program.
 
+The handler is registered before touching the terminal, and first starts a
+thread that exits the process after half a second, in case a stalled terminal
+blocks the restoration.
+
 ## Alternatives
 
 - **A flag checked by the main loop**: useless if the loop is blocked writing
@@ -26,5 +30,5 @@ also cover the fetch and input threads. A drawing error ends the program.
 
 ## Consequences
 
-A process blocked writing to a stalled connection ends when `sshd` notices the
-cut, or with `SIGKILL`.
+A signal always ends the process. If the terminal is stalled, it is left
+unrestored.

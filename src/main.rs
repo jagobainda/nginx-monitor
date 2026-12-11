@@ -27,6 +27,7 @@ use ratatui::{
 };
 
 const REDRAW: Duration = Duration::from_millis(500);
+const EXIT_DEADLINE: Duration = Duration::from_millis(500);
 
 enum Message {
     Reading(Instant, Result<Status, String>),
@@ -68,6 +69,16 @@ fn main() -> ExitCode {
 fn start() -> io::Result<DefaultTerminal> {
     force_color_output(true);
     let print_panic = panic::take_hook();
+    ctrlc::set_handler(|| {
+        thread::spawn(|| {
+            thread::sleep(EXIT_DEADLINE);
+            process::exit(0);
+        });
+        let _lock = stdout().lock();
+        restore();
+        process::exit(0);
+    })
+    .map_err(io::Error::other)?;
     let terminal = ratatui::try_init()?;
     panic::set_hook(Box::new(move |info| {
         let _lock = stdout().lock();
@@ -75,12 +86,6 @@ fn start() -> io::Result<DefaultTerminal> {
         print_panic(info);
         process::exit(101);
     }));
-    ctrlc::set_handler(|| {
-        let _lock = stdout().lock();
-        restore();
-        process::exit(0);
-    })
-    .map_err(io::Error::other)?;
     Ok(terminal)
 }
 
