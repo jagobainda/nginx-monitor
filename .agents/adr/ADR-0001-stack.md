@@ -22,7 +22,7 @@ library. `unsafe` is forbidden and warnings are errors through `Cargo.toml`.
   second.
 - **A raw `TcpStream`**: fewer crates, but URL parsing, chunked bodies and an
   overall deadline would be ours to maintain.
-- **clap or lexopt**: not worth a dependency for five flags.
+- **clap or lexopt**: not worth a dependency for a few flags.
 - **signal-hook**: needs code per platform; `ctrlc` covers `SIGINT`, `SIGTERM`
   and `SIGHUP` on Linux and console events on Windows with one call.
 

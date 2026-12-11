@@ -16,4 +16,5 @@ A small Rust terminal monitor for nginx `stub_status`.
 | Changing exit paths, signals or panics | [ADR-0006 Terminal restoration](.agents/adr/ADR-0006-terminal-restoration.md) |
 | Changing HTTP requests or `--url` | [ADR-0007 HTTP safety](.agents/adr/ADR-0007-http-safety.md) |
 | Changing the data source or the log reader | [ADR-0008 Data source](.agents/adr/ADR-0008-data-source.md) |
+| Changing the settings file | [ADR-0009 Settings](.agents/adr/ADR-0009-settings.md) |
 | Installing or using the program | [README](README.md) |
