@@ -12,6 +12,7 @@ Options:
       --source SOURCE     where requests are read from, endpoint or file [default: endpoint]
       --log PATH          log of the file source [default: /var/log/nginx/nginx-monitor.log]
       --interval SECONDS  pause between readings, 0.1 to 3600 [default: 1]
+      --sections LIST     sections shown [default: requests,connections,new-connections]
       --color MODE        auto, truecolor or 256 [default: auto]
   -h, --help              show this help
   -V, --version           show the version
@@ -40,12 +41,43 @@ pub enum Source {
     File,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Requests,
+    Connections,
+    NewConnections,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sections([bool; 3]);
+
+impl Default for Sections {
+    fn default() -> Self {
+        Self([true; 3])
+    }
+}
+
+impl Sections {
+    pub fn shows(self, section: Section) -> bool {
+        self.0[section as usize]
+    }
+
+    pub fn toggle(&mut self, section: Section) {
+        let mut toggled = *self;
+        toggled.0[section as usize] = !self.shows(section);
+        if toggled.0.contains(&true) {
+            *self = toggled;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub url: String,
     pub log: String,
     pub source: Source,
     pub interval: Duration,
+    pub sections: Sections,
     pub color: ColorChoice,
 }
 
@@ -56,6 +88,7 @@ impl Default for Config {
             log: "/var/log/nginx/nginx-monitor.log".to_string(),
             source: Source::Endpoint,
             interval: Duration::from_secs(1),
+            sections: Sections::default(),
             color: ColorChoice::Auto,
         }
     }
@@ -68,6 +101,7 @@ impl Config {
             "log" => self.log = parse_log(value)?,
             "source" => self.source = parse_source(value)?,
             "interval" => self.interval = parse_interval(value)?,
+            "sections" => self.sections = parse_sections(value)?,
             "color" => self.color = parse_color(value)?,
             _ => return Err("unknown argument, see --help".to_string()),
         }
@@ -163,6 +197,23 @@ fn parse_interval(value: &str) -> Result<Duration, String> {
     }
 }
 
+fn parse_sections(value: &str) -> Result<Sections, String> {
+    let mut sections = Sections([false; 3]);
+    for name in value.split(',') {
+        let section = match name {
+            "requests" => Section::Requests,
+            "connections" => Section::Connections,
+            "new-connections" => Section::NewConnections,
+            _ => {
+                let names = "requests,connections,new-connections";
+                return Err(format!("--sections must be one or more of {names}"));
+            }
+        };
+        sections.0[section as usize] = true;
+    }
+    Ok(sections)
+}
+
 fn parse_color(value: &str) -> Result<ColorChoice, String> {
     match value {
         "auto" => Ok(ColorChoice::Auto),
@@ -194,6 +245,7 @@ mod tests {
             log: "/var/log/nginx/nginx-monitor.log".to_string(),
             source: Source::Endpoint,
             interval: Duration::from_secs(1),
+            sections: Sections([true; 3]),
             color: ColorChoice::Auto,
         };
 
@@ -224,6 +276,7 @@ mod tests {
             ("color", "red"),
             ("source", "File"),
             ("log", ""),
+            ("sections", "requests,all"),
             ("--interval", "5"),
         ] {
             assert!(config.set(name, value).is_err(), "{name}");
@@ -254,6 +307,7 @@ mod tests {
             log: "requests #1.log".to_string(),
             source: Source::File,
             interval: Duration::from_millis(2500),
+            sections: Sections([true, false, true]),
             color: ColorChoice::Ansi256,
         };
 
@@ -266,6 +320,8 @@ mod tests {
             "file",
             "--interval",
             "2.5",
+            "--sections",
+            "requests,new-connections",
             "--color",
             "256",
         ]);
@@ -274,6 +330,7 @@ mod tests {
             "--log=requests #1.log",
             "--source=file",
             "--interval=2.5",
+            "--sections=requests,new-connections",
             "--color=256",
         ]);
 
@@ -297,6 +354,32 @@ mod tests {
         for (value, source) in [("endpoint", Source::Endpoint), ("file", Source::File)] {
             assert_eq!(config(&["--source", value]).source, source);
         }
+    }
+
+    #[test]
+    fn accepts_any_sections() {
+        for (value, sections) in [
+            ("requests", [true, false, false]),
+            ("connections", [false, true, false]),
+            ("new-connections", [false, false, true]),
+            ("new-connections,requests,requests", [true, false, true]),
+            ("requests,connections,new-connections", [true; 3]),
+        ] {
+            assert_eq!(config(&["--sections", value]).sections, Sections(sections));
+        }
+    }
+
+    #[test]
+    fn the_last_visible_section_cannot_be_hidden() {
+        let mut sections = Sections::default();
+
+        sections.toggle(Section::Connections);
+        sections.toggle(Section::Requests);
+        assert_eq!(sections, Sections([false, false, true]));
+        sections.toggle(Section::NewConnections);
+        assert_eq!(sections, Sections([false, false, true]));
+        sections.toggle(Section::Connections);
+        assert_eq!(sections, Sections([false, true, true]));
     }
 
     #[test]
@@ -398,6 +481,11 @@ mod tests {
             &["--source", "File"],
             &["--interval"],
             &["--interval", "secret"],
+            &["--sections"],
+            &["--sections="],
+            &["--sections", "secret"],
+            &["--sections", "requests,"],
+            &["--sections", "requests, secret"],
             &["--color"],
             &["--color", "secret"],
         ] {

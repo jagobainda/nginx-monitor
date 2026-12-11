@@ -6,7 +6,7 @@ use std::{
 
 use crate::args::Config;
 
-const NAMES: [&str; 2] = ["interval", "source"];
+const NAMES: [&str; 3] = ["interval", "source", "sections"];
 const LIMIT: u64 = 64 * 1024;
 
 pub fn path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -88,7 +88,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::args::Source;
+    use crate::args::{Section, Source};
 
     struct Fixture {
         root: PathBuf,
@@ -239,16 +239,13 @@ mod tests {
     }
 
     #[test]
-    fn the_source_is_loaded() {
-        let fixture = Fixture::with("source=file\ninterval=5\n");
+    fn the_source_and_the_sections_are_loaded() {
+        let content = "source=file\nsections=requests,new-connections\ninterval=5\n";
+        let mut expected = every(5);
+        expected.source = Source::File;
+        expected.sections.toggle(Section::Connections);
 
-        assert_eq!(
-            fixture.loaded(),
-            Config {
-                source: Source::File,
-                ..every(5)
-            }
-        );
+        assert_eq!(Fixture::with(content).loaded(), expected);
     }
 
     #[test]

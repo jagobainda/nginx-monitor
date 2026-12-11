@@ -4,14 +4,18 @@ use std::{
 };
 
 use nginx_monitor::{
-    args::{Config, Source},
+    args::{
+        Config,
+        Section::{self, Connections, NewConnections, Requests},
+        Sections, Source,
+    },
     log::Traffic,
     metrics::{Metrics, Reading},
     palette::{ColorMode, Palette},
     status::Status,
     ui::{self, View},
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, style::Color};
 
 const FULL_SIZES: [(u16, u16); 7] = [
     (100, 50),
@@ -23,6 +27,16 @@ const FULL_SIZES: [(u16, u16); 7] = [
     (50, 24),
 ];
 const SMALL_SIZES: [(u16, u16); 3] = [(30, 8), (26, 6), (49, 60)];
+
+const COMBINATIONS: [&[Section]; 7] = [
+    &[Requests, Connections, NewConnections],
+    &[Requests, Connections],
+    &[Requests, NewConnections],
+    &[Connections, NewConnections],
+    &[Requests],
+    &[Connections],
+    &[NewConnections],
+];
 
 const QUIET: Status = Status {
     active: 1,
@@ -116,6 +130,16 @@ impl Scene {
 
     fn paused(mut self) -> Self {
         self.paused = true;
+        self
+    }
+
+    fn showing(mut self, visible: &[Section]) -> Self {
+        self.config.sections = Sections::default();
+        for section in [Requests, Connections, NewConnections] {
+            if !visible.contains(&section) {
+                self.config.sections.toggle(section);
+            }
+        }
         self
     }
 
@@ -216,6 +240,35 @@ fn rows(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
+fn boxes(buffer: &Buffer, context: &str) -> Vec<Rect> {
+    let symbol = |x, y| buffer[(x, y)].symbol();
+    let corners = buffer.area.positions();
+    let corners = corners.filter(|corner| symbol(corner.x, corner.y) == "╭");
+    let closed = corners.map(|corner| {
+        let (left, top) = (corner.x, corner.y);
+        let context = format!("{context} box at {left},{top}");
+        let right = (left..buffer.area.width).find(|x| symbol(*x, top) == "╮");
+        let bottom = (top..buffer.area.height).find(|y| symbol(left, *y) == "╰");
+        let right = right.unwrap_or_else(|| panic!("{context}: no ╮"));
+        let bottom = bottom.unwrap_or_else(|| panic!("{context}: no ╰"));
+        assert_eq!(symbol(right, bottom), "╯", "{context}");
+        for y in top + 1..bottom {
+            assert_eq!(symbol(left, y), "│", "{context} row {y}");
+            assert_eq!(symbol(right, y), "│", "{context} row {y}");
+        }
+        Rect::new(left, top, right - left + 1, bottom - top + 1)
+    });
+    closed.collect()
+}
+
+fn title(section: Section) -> &'static str {
+    match section {
+        Requests => "requests/s",
+        Connections => "connections",
+        NewConnections => "new connections/s",
+    }
+}
+
 fn assert_contains(text: &str, expected: &[&str], context: &str) {
     for word in expected {
         assert!(text.contains(word), "{context}: no {word:?} in\n{text}");
@@ -293,31 +346,87 @@ fn the_interval_stands_out() {
 }
 
 #[test]
-fn every_box_is_closed() {
-    for (name, scene) in scenes() {
-        for size in sizes() {
-            let buffer = scene.draw(size);
-            let symbol = |x, y| buffer[(x, y)].symbol();
-            let mut boxes = 0;
-            for position in buffer.area.positions() {
-                let (left, top) = (position.x, position.y);
-                if symbol(left, top) != "╭" {
-                    continue;
+fn closed_boxes_fill_the_window_with_the_visible_sections_in_order() {
+    for (name, mut scene) in scenes() {
+        for visible in COMBINATIONS {
+            scene = scene.showing(visible);
+            for size in sizes() {
+                let context = format!("{name} {size:?} {visible:?}");
+                let buffer = scene.draw(size);
+                let is_full = FULL_SIZES.contains(&size);
+                let mut titles = vec!["nginx-monitor"];
+                if is_full {
+                    titles.extend(visible.iter().map(|section| title(*section)));
                 }
-                let context = format!("{name} {size:?} box at {left},{top}");
-                let right = (left..size.0).find(|x| symbol(*x, top) == "╮");
-                let bottom = (top..size.1).find(|y| symbol(left, *y) == "╰");
-                let right = right.unwrap_or_else(|| panic!("{context}: no ╮"));
-                let bottom = bottom.unwrap_or_else(|| panic!("{context}: no ╰"));
-                assert_eq!(symbol(right, bottom), "╯", "{context}");
-                for y in top + 1..bottom {
-                    assert_eq!(symbol(left, y), "│", "{context} row {y}");
-                    assert_eq!(symbol(right, y), "│", "{context} row {y}");
+
+                let boxes = boxes(&buffer, &context);
+                let rows = rows(&buffer);
+
+                assert_eq!(boxes.len(), titles.len(), "{context}");
+                for (area, title) in boxes.iter().zip(titles) {
+                    let top = rows[usize::from(area.y)].chars();
+                    let top: String = top.skip(usize::from(area.x)).collect();
+                    assert!(top.starts_with(&format!("╭ {title} ")), "{context}: {top}");
                 }
-                boxes += 1;
+                for position in buffer.area.positions() {
+                    let around = boxes.iter().filter(|area| area.contains(position));
+                    let is_footer = is_full && position.y == size.1 - 1;
+                    let expected = usize::from(!is_footer);
+                    assert_eq!(around.count(), expected, "{context} {position}");
+                }
             }
-            let expected = if FULL_SIZES.contains(&size) { 4 } else { 1 };
-            assert_eq!(boxes, expected, "{name} {size:?}");
+        }
+    }
+}
+
+#[test]
+fn two_sections_share_the_space_equally() {
+    for visible in &COMBINATIONS[1..4] {
+        let scene = Scene::peak().showing(visible);
+        for size in FULL_SIZES {
+            let context = format!("{size:?} {visible:?}");
+            let areas = boxes(&scene.draw(size), &context);
+            let [_, first, second] = areas[..] else {
+                panic!("{context}: {areas:?}");
+            };
+
+            if [(160, 45), (80, 24)].contains(&size) {
+                assert_eq!(first.y, second.y, "{context}");
+                assert_eq!(first.width, second.width, "{context}");
+            } else {
+                assert_eq!(first.x, second.x, "{context}");
+                assert!(first.height.abs_diff(second.height) <= 1, "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_layouts_leave_out_the_rows_of_the_hidden_sections() {
+    for (name, mut scene) in scenes() {
+        for visible in COMBINATIONS {
+            scene = scene.showing(visible);
+            let shown: Vec<_> = rows(&scene.draw((49, 60)))
+                .iter()
+                .filter_map(|row| row.trim_start_matches("│ ").split_once(' '))
+                .map(|(label, _)| label.to_string())
+                .collect();
+
+            for (label, section) in [
+                ("requests/s", Requests),
+                ("active", Connections),
+                ("new", NewConnections),
+                ("dropped/s", NewConnections),
+                ("reading", Connections),
+                ("writing", Connections),
+                ("waiting", Connections),
+            ] {
+                assert_eq!(
+                    shown.iter().any(|shown| shown == label),
+                    visible.contains(&section),
+                    "{name} {visible:?}: {label} in {shown:?}"
+                );
+            }
         }
     }
 }
@@ -694,6 +803,10 @@ fn a_tiny_terminal_says_so() {
 fn no_size_panics() {
     let error = "not a stub_status page";
     let scenes = &[Scene::peak(), Scene::file().at_peak()].map(|scene| scene.down(error));
+    let partial = &[1, 2, 3, 4, 5, 6].map(|combination| {
+        let scene = Scene::file().at_peak().down(error);
+        scene.showing(COMBINATIONS[combination])
+    });
 
     thread::scope(|scope| {
         for width in 1..=170 {
@@ -702,6 +815,8 @@ fn no_size_panics() {
                     for scene in scenes {
                         scene.draw((width, height));
                     }
+                    let turn = usize::from(width + height) % partial.len();
+                    partial[turn].draw((width, height));
                 }
             });
         }

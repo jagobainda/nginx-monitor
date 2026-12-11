@@ -12,13 +12,14 @@ use ratatui::{
 };
 
 use crate::{
-    args::{Config, Source},
+    args::{Config, Section, Source},
     graph,
     metrics::{ENDPOINT_PREFIX, Metrics, Series},
     palette::Palette,
 };
 
 use Constraint::{Fill, Length};
+use Section::{Connections, NewConnections, Requests};
 
 const NARROW: u16 = 66;
 
@@ -31,6 +32,13 @@ pub struct View<'a> {
 }
 
 type Format = fn(Option<f64>) -> String;
+type Panel = fn(&mut Frame, Rect, &View);
+
+const PANELS: [(Section, Panel); 3] = [
+    (Requests, requests),
+    (Connections, connections),
+    (NewConnections, new_connections),
+];
 
 pub fn draw(frame: &mut Frame, view: &View) {
     let area = frame.area();
@@ -48,28 +56,37 @@ pub fn draw(frame: &mut Frame, view: &View) {
     let footer = footer.inner(Margin::new(1, 0));
     frame.render_widget(keys(view, footer.width), footer);
 
-    let ratio = f32::from(width) / f32::from(height);
-    let halves = [Fill(1), Fill(1)];
-    let (main, rest, direction) = if ratio >= 2.6 {
-        let [left, right] = Layout::horizontal(halves).areas(middle);
-        (left, right, Direction::Vertical)
+    let sections = view.config.sections;
+    let visible = PANELS
+        .iter()
+        .filter(|(section, _)| sections.shows(*section));
+    let areas = panel_areas(area, middle, visible.clone().count());
+    for ((_, panel), area) in visible.zip(areas) {
+        panel(frame, area, view);
+    }
+}
+
+fn panel_areas(window: Rect, middle: Rect, count: usize) -> Vec<Rect> {
+    let ratio = f32::from(window.width) / f32::from(window.height);
+    let upper = Length(window.height * 2 / 5);
+    let (direction, main, rest_direction) = if ratio >= 2.6 {
+        (Direction::Horizontal, Fill(1), Direction::Vertical)
+    } else if ratio < 1.4 {
+        (Direction::Vertical, upper, Direction::Vertical)
     } else {
-        let [upper, lower] = Layout::vertical([Length(height * 2 / 5), Fill(1)]).areas(middle);
-        let direction = if ratio < 1.4 {
-            Direction::Vertical
-        } else {
-            Direction::Horizontal
-        };
-        (upper, lower, direction)
+        (Direction::Vertical, upper, Direction::Horizontal)
     };
-    let [second, third] = Layout::new(direction, halves).areas(rest);
-    requests(frame, main, view);
-    connections(frame, second, view);
-    new_connections(frame, third, view);
+    if count < PANELS.len() {
+        let shares = vec![Fill(1); count];
+        return Layout::new(direction, shares).split(middle).to_vec();
+    }
+    let [main, rest] = Layout::new(direction, [main, Fill(1)]).areas(middle);
+    let [second, third] = Layout::new(rest_direction, [Fill(1), Fill(1)]).areas(rest);
+    vec![main, second, third]
 }
 
 fn compact(frame: &mut Frame, view: &View) {
-    let (palette, metrics) = (view.palette, view.metrics);
+    let (palette, metrics, sections) = (view.palette, view.metrics, view.config.sections);
     let area = frame.area();
     let block = main_panel(view, area.width);
     let block = block.title_bottom(keys(view, area.width - 2).centered());
@@ -88,20 +105,32 @@ fn compact(frame: &mut Frame, view: &View) {
         Line::from(vec![label, bold(format!("{value:<6}"), color)])
     };
     let dropped = alarm(metrics.dropped.current(), palette);
-    let rows: [(_, _, Format, _); 4] = [
-        ("requests/s", &metrics.requests, rate, palette.text),
-        ("active", &metrics.active, short, palette.text),
-        ("new conn/s", &metrics.connections, rate, palette.text),
-        ("dropped/s", &metrics.dropped, rate, dropped),
+    let text = palette.text;
+    let rows: [(_, _, _, Format, _); 4] = [
+        (Requests, "requests/s", &metrics.requests, rate, text),
+        (Connections, "active", &metrics.active, short, text),
+        (
+            NewConnections,
+            "new conn/s",
+            &metrics.connections,
+            rate,
+            text,
+        ),
+        (NewConnections, "dropped/s", &metrics.dropped, rate, dropped),
     ];
-    for (name, series, format, color) in rows {
+    let rows = rows
+        .into_iter()
+        .filter(|(section, ..)| sections.shows(*section));
+    for (_, name, series, format, color) in rows {
         let mut line = labeled(name, format(series.current()), color);
         let room = inner.width.saturating_sub(line.width() as u16);
         line.extend(fitting(statistics(series, format, palette), room));
         lines.push(line);
     }
-    for (name, value) in states(view) {
-        lines.push(labeled(name, short(value), palette.text));
+    if sections.shows(Connections) {
+        for (name, value) in states(view) {
+            lines.push(labeled(name, short(value), palette.text));
+        }
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
