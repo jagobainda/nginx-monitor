@@ -177,11 +177,11 @@ impl Scene {
     }
 
     fn draw(&self, size: (u16, u16)) -> Buffer {
-        self.draw_under(size, &palette(), |_| {})
+        self.draw_under(size, &palette(), false, |_| {})
     }
 
     fn draw_menu(&self, size: (u16, u16), menu: &Menu, palette: &Palette) -> Buffer {
-        self.draw_under(size, palette, |frame| {
+        self.draw_under(size, palette, true, |frame| {
             menu.draw(frame, &self.config, palette, true);
         })
     }
@@ -190,12 +190,14 @@ impl Scene {
         &self,
         (width, height): (u16, u16),
         palette: &Palette,
+        in_menu: bool,
         above: impl Fn(&mut Frame),
     ) -> Buffer {
         let view = View {
             config: &self.config,
             metrics: &self.metrics,
             paused: self.paused,
+            in_menu,
             now: self.now,
             palette,
         };
@@ -828,7 +830,7 @@ fn only_with_a_log_the_figures_of_all_nginx_say_so() {
             let text = scene.text(size);
             let context = format!("{name} {size:?}\n{text}");
 
-            assert_eq!(text.matches("╰ all nginx ─").count(), panels, "{context}");
+            assert_eq!(text.matches("─ all nginx ╯").count(), panels, "{context}");
             assert_eq!(text.matches("all nginx").count(), total, "{context}");
         }
     }
@@ -908,7 +910,7 @@ fn the_menu_is_read_whole_over_the_monitor() {
         ];
         for size in MENU_SIZES {
             let context = format!("{size:?} {visible:?} {selected}");
-            let monitor = scene.draw(size);
+            let monitor = scene.draw_under(size, &palette(), true, |_| {});
 
             let buffer = scene.draw_menu(size, &menu_at(selected), &palette());
 
@@ -941,6 +943,18 @@ fn a_small_menu_leaves_out_the_headings_and_the_help() {
                 "{size:?} {visible:?}"
             );
         }
+    }
+}
+
+#[test]
+fn the_footer_shows_the_keys_of_the_open_menu() {
+    let scene = Scene::live(50, 0);
+
+    for size in FULL_SIZES.into_iter().chain([(30, 8)]) {
+        let buffer = scene.draw_menu(size, &Menu::default(), &palette());
+        let last = rows(&buffer).pop().unwrap();
+        assert_contains(&last, &["q quit", "m close"], &format!("{size:?}"));
+        assert!(!last.contains("pause"), "{size:?}: {last}");
     }
 }
 
@@ -1006,7 +1020,7 @@ fn the_menu_says_when_the_settings_are_not_saved() {
 
     for size in MENU_SIZES.into_iter().chain(SMALL_MENU_SIZES) {
         let saved = scene.draw_menu(size, &menu, &palette);
-        let unsaved = scene.draw_under(size, &palette, |frame| {
+        let unsaved = scene.draw_under(size, &palette, true, |frame| {
             menu.draw(frame, &scene.config, &palette, false);
         });
 

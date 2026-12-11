@@ -78,7 +78,8 @@ decimal.
 
 ## Settings menu
 
-`m` opens a window centered over the monitor, which stays alive behind.
+`m` opens a window centered over the monitor, which stays alive behind. While it
+is open the footer shows `q quit   m close   ←→ interval`.
 
 ```text
 ╭ settings ──────────────────────╮

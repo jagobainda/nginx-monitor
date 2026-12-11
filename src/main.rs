@@ -155,6 +155,7 @@ impl App {
             config: &self.config,
             metrics,
             paused: self.frozen.is_some(),
+            in_menu: self.menu.is_some(),
             now,
             palette,
         };

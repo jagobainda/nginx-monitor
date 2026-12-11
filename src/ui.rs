@@ -27,6 +27,7 @@ pub struct View<'a> {
     pub config: &'a Config,
     pub metrics: &'a Metrics,
     pub paused: bool,
+    pub in_menu: bool,
     pub now: Instant,
     pub palette: &'a Palette,
 }
@@ -318,7 +319,7 @@ struct GraphPanel<'a> {
 impl GraphPanel<'_> {
     fn draw(&self, frame: &mut Frame, area: Rect, palette: &Palette) -> (Rect, f64) {
         let block = panel(self.title, self.accent, self.accent);
-        let block = block.title_bottom(label(self.scope, palette));
+        let block = block.title_bottom(label(self.scope, palette).into_right_aligned_line());
         let inner = block.inner(area);
         let visible = usize::from(inner.width) * 2;
         let samples: Vec<_> = self.series.history().rev().take(visible).collect();
@@ -381,13 +382,17 @@ fn states(view: &View) -> [(&'static str, Option<f64>); 3] {
 fn keys(view: &View, width: u16) -> Line<'static> {
     let palette = view.palette;
     let pause = if view.paused { "resume" } else { "pause" };
-    let hints = [
-        ("q", "quit"),
-        ("space", pause),
-        ("m", "settings"),
-        ("←→", "interval"),
-    ];
-    let all = [" ", ""].map(|gap| hint_line(&hints, gap, palette));
+    let hints: &[_] = if view.in_menu {
+        &[("q", "quit"), ("m", "close"), ("←→", "interval")]
+    } else {
+        &[
+            ("q", "quit"),
+            ("space", pause),
+            ("m", "settings"),
+            ("←→", "interval"),
+        ]
+    };
+    let all = [" ", ""].map(|gap| hint_line(hints, gap, palette));
     let counts = (1..hints.len()).rev();
     let fewer = counts.map(|count| hint_line(&hints[..count], " ", palette));
     fitting(all.into_iter().chain(fewer), width)
