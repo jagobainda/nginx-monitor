@@ -34,4 +34,5 @@ and `%APPDATA%` on Windows. The order is defaults, file and command line.
 
 ## Consequences
 
-Holding an arrow key writes the file on every step.
+Holding an arrow key writes the file on every step. A settings file that is a
+link becomes a regular file when saved.
