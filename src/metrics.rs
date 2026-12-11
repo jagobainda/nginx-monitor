@@ -418,6 +418,30 @@ mod tests {
     }
 
     #[test]
+    fn the_highest_counters_do_not_overflow() {
+        let mut session = Session::new();
+        let highest = Status {
+            active: u64::MAX,
+            reading: u64::MAX,
+            writing: u64::MAX,
+            waiting: u64::MAX,
+            ..counters(u64::MAX, 0, u64::MAX)
+        };
+
+        session.read(0, counters(0, 0, 0));
+        session.read(1, highest);
+        session.read(1, highest);
+
+        let metrics = &session.metrics;
+        for series in [&metrics.requests, &metrics.connections, &metrics.dropped] {
+            assert_eq!(series.current(), Some(0.0));
+            assert!(series.maximum().unwrap() > u64::MAX as f64);
+            assert!(series.average().unwrap().is_finite());
+        }
+        assert_eq!(metrics.active.maximum(), Some(u64::MAX as f64));
+    }
+
+    #[test]
     fn history_is_bounded() {
         let mut session = Session::new();
 
