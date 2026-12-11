@@ -22,6 +22,15 @@ $msec $connection - $request_id $pid
 
 In progress are the requests that have started and not ended.
 
+In the configuration of nginx of the README, the subrequest shares its variables
+with the request. That is why:
+
+- a `set` keeps the decision of the `map` before the path changes, and the start
+  is only written after it: asking for that location from outside selects its
+  `access_log` even though it answers 404;
+- an `if` with `break` comes first in the `server`, or its rewrite rules would
+  run again in the subrequest and change the variables of the request.
+
 - Requests and connections are counted when they start. An end without a known
   start is ignored, so the figure is never negative, and so is a start already
   in progress, as an internal redirect of nginx repeats it.
