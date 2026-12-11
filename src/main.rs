@@ -335,18 +335,15 @@ mod tests {
     }
 
     fn reading() -> Reading {
-        Reading {
-            status: Ok(Status {
-                active: 1,
-                accepts: 1,
-                handled: 1,
-                requests: 1,
-                reading: 0,
-                writing: 1,
-                waiting: 0,
-            }),
-            traffic: None,
-        }
+        Reading::Endpoint(Ok(Status {
+            active: 1,
+            accepts: 1,
+            handled: 1,
+            requests: 1,
+            reading: 0,
+            writing: 1,
+            waiting: 0,
+        }))
     }
 
     fn after(events: &[(KeyCode, KeyEventKind, Duration)]) -> (Escape, Instant) {
@@ -494,14 +491,14 @@ mod tests {
 
         assert_eq!(app.config.source, Source::File);
         assert!(app.frozen.is_none() && app.menu.is_some());
-        assert!(app.metrics.feed().updated_at.is_none());
+        assert!(app.metrics.feed.updated_at.is_none());
         assert!(app.metrics.status.is_none());
 
         let _ = press(&mut app, &[KeyCode::Enter]);
         app.metrics.record(Instant::now(), reading());
 
         assert_eq!(app.config.source, Source::Endpoint);
-        assert!(app.metrics.feed().updated_at.is_some());
+        assert!(app.metrics.feed.updated_at.is_some());
         let changes: Vec<_> = changes.try_iter().collect();
         assert!(matches!(
             changes[..],

@@ -57,10 +57,12 @@ pub fn poll(config: &Config, changes: &Receiver<Change>, mut report: impl FnMut(
     let mut log = open(config.source);
     let mut interval = config.interval;
     loop {
-        let status = fetch(&agent, &config.url);
-        let traffic = log.as_mut().map(Log::read);
+        let reading = match &mut log {
+            Some(log) => Reading::File(log.read()),
+            None => Reading::Endpoint(fetch(&agent, &config.url)),
+        };
         let answered_at = Instant::now();
-        report(answered_at, Reading { status, traffic });
+        report(answered_at, reading);
         let mut source_delay = None;
         while let Some(left) =
             (answered_at + source_delay.unwrap_or(interval)).checked_duration_since(Instant::now())

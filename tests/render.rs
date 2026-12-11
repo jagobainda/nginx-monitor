@@ -109,7 +109,7 @@ impl Scene {
                 writing: 1,
                 waiting: requests_per_second,
             };
-            self = self.read(1, Ok(status), Ok(each(requests_per_second)));
+            self = self.read(status, each(requests_per_second));
         }
         self
     }
@@ -133,17 +133,17 @@ impl Scene {
                 writing: count,
                 waiting: count,
             };
-            self = self.read(1, Ok(status), Ok(each(count)));
+            self = self.read(status, each(count));
         }
         self
     }
 
-    fn down(self, error: &str) -> Self {
-        self.read(12, Err(error), Ok(each(0)))
-    }
-
-    fn log_down(self, error: &'static str) -> Self {
-        self.read(12, Ok(QUIET), Err(error))
+    fn down(self, error: &'static str) -> Self {
+        let reading = match self.config.source {
+            Source::Endpoint => Reading::Endpoint(Err(error.to_string())),
+            Source::File => Reading::File(Err(error)),
+        };
+        self.record(12, reading)
     }
 
     fn paused(mut self) -> Self {
@@ -161,17 +161,16 @@ impl Scene {
         self
     }
 
-    fn read(
-        mut self,
-        seconds: u64,
-        status: Result<Status, &str>,
-        traffic: Result<Traffic, &'static str>,
-    ) -> Self {
-        self.now += Duration::from_secs(seconds);
-        let reading = Reading {
-            status: status.map_err(str::to_string),
-            traffic: (self.config.source == Source::File).then_some(traffic),
+    fn read(self, status: Status, traffic: Traffic) -> Self {
+        let reading = match self.config.source {
+            Source::Endpoint => Reading::Endpoint(Ok(status)),
+            Source::File => Reading::File(Ok(traffic)),
         };
+        self.record(1, reading)
+    }
+
+    fn record(mut self, seconds: u64, reading: Reading) -> Self {
+        self.now += Duration::from_secs(seconds);
         self.metrics.record(self.now, reading);
         self
     }
@@ -219,6 +218,8 @@ fn each(count: u64) -> Traffic {
     Traffic {
         requests: count,
         connections: count,
+        finished: count,
+        in_progress: Some(count),
     }
 }
 
@@ -242,26 +243,14 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         ("file maximum", Scene::file().at_maximum()),
         (
             "file without log",
-            Scene::file().log_down("log has another format"),
+            Scene::file().down("log has another format"),
         ),
         (
             "file that failed",
             Scene::file()
                 .at_peak()
-                .log_down("log permission denied")
+                .down("log permission denied")
                 .paused(),
-        ),
-        (
-            "file without endpoint",
-            Scene::file().at_peak().down("not a stub_status page"),
-        ),
-        (
-            "file without both",
-            Scene::file().read(
-                1,
-                Err("not a stub_status page"),
-                Err("log has another format"),
-            ),
         ),
     ]
 }
@@ -379,25 +368,31 @@ fn has_color(buffer: &Buffer, color: Color) -> bool {
 fn full_layouts_show_everything() {
     for (name, scene) in scenes() {
         for size in FULL_SIZES {
+            let context = format!("{name} {size:?}");
+            let text = scene.text(size);
             assert_contains(
-                &scene.text(size),
+                &text,
                 &[
                     " nginx-monitor ",
                     " − every 1s + ",
                     " requests/s ",
                     " connections ",
                     " new connections/s ",
-                    "reading ",
-                    "writing ",
-                    "waiting ",
-                    "dropped/s ",
                     "q quit",
                     "space ",
                     "m settings",
                     "←→ interval",
                 ],
-                &format!("{name} {size:?}"),
+                &context,
             );
+            let is_endpoint = scene.config.source == Source::Endpoint;
+            for word in ["│ reading ", "│ writing ", "│ waiting ", "dropped/s "] {
+                assert_eq!(
+                    text.contains(word),
+                    is_endpoint,
+                    "{context}: {word}\n{text}"
+                );
+            }
         }
     }
 }
@@ -509,18 +504,19 @@ fn compact_layouts_leave_out_the_rows_of_the_hidden_sections() {
                 .map(|(label, _)| label.to_string())
                 .collect();
 
-            for (label, section) in [
-                ("requests/s", Requests),
-                ("active", Connections),
-                ("new", NewConnections),
-                ("dropped/s", NewConnections),
-                ("reading", Connections),
-                ("writing", Connections),
-                ("waiting", Connections),
+            let is_endpoint = scene.config.source == Source::Endpoint;
+            for (label, section, is_known) in [
+                ("requests/s", Requests, true),
+                ("active", Connections, true),
+                ("new", NewConnections, true),
+                ("dropped/s", NewConnections, is_endpoint),
+                ("reading", Connections, is_endpoint),
+                ("writing", Connections, is_endpoint),
+                ("waiting", Connections, is_endpoint),
             ] {
                 assert_eq!(
                     shown.iter().any(|shown| shown == label),
-                    visible.contains(&section),
+                    is_known && visible.contains(&section),
                     "{name} {visible:?}: {label} in {shown:?}"
                 );
             }
@@ -561,7 +557,7 @@ fn accepted_ends_the_first_line_unless_there_is_a_problem() {
         for size in FULL_SIZES.into_iter().chain([(49, 60)]) {
             let row = rows(&scene.draw(size)).swap_remove(1);
             let context = format!("{name} {size:?}: {row}");
-            let problem = scene.metrics.problem();
+            let problem = &scene.metrics.feed.error;
             let Some((_, accepted)) = row.split_once(" accepted ") else {
                 assert!(problem.is_some(), "{context}");
                 continue;
@@ -703,17 +699,20 @@ fn the_header_border_is_red_only_while_there_is_an_error() {
 
 #[test]
 fn the_lower_graphs_end_on_the_same_row() {
-    let scene = Scene::live(50, 0);
     let lowest_color = palette().gradient(0.0);
 
-    for size in [(100, 50), (80, 40)] {
-        let buffer = scene.draw(size);
-        let last_row = |columns: std::ops::Range<u16>| {
-            let is_graph = |x, y| buffer[(x, y)].fg == lowest_color;
-            (0..size.1).rfind(|y| columns.clone().any(|x| is_graph(x, *y)))
-        };
-        let half = size.0 / 2;
-        assert_eq!(last_row(0..half), last_row(half..size.0), "{size:?}");
+    for source in [Source::Endpoint, Source::File] {
+        let scene = Scene::with(source).running(50, 0);
+        for size in [(100, 50), (80, 40)] {
+            let buffer = scene.draw(size);
+            let last_row = |columns: std::ops::Range<u16>| {
+                let is_graph = |x, y| buffer[(x, y)].fg == lowest_color;
+                (0..size.1).rfind(|y| columns.clone().any(|x| is_graph(x, *y)))
+            };
+            let half = size.0 / 2;
+            let context = format!("{source:?} {size:?}");
+            assert_eq!(last_row(0..half), last_row(half..size.0), "{context}");
+        }
     }
 }
 
@@ -732,7 +731,7 @@ fn red_only_means_errors_or_dropped_connections() {
     let error = palette().error;
     for (name, scene) in scenes() {
         let dropped = scene.metrics.dropped.current();
-        let expected = scene.metrics.problem().is_some() || dropped > Some(0.0);
+        let expected = scene.metrics.feed.error.is_some() || dropped > Some(0.0);
         for size in sizes().filter(|size| *size != (26, 6)) {
             assert_eq!(
                 has_color(&scene.draw(size), error),
@@ -808,7 +807,7 @@ fn with_a_log_the_header_shows_its_path_and_the_session() {
 #[test]
 fn with_a_log_the_accepted_connections_start_at_zero() {
     let connecting = Scene::file();
-    let started = Scene::file().read(1, Ok(QUIET), Ok(each(0)));
+    let started = Scene::file().read(QUIET, each(0));
 
     for size in FULL_SIZES {
         let context = format!("{size:?}");
@@ -820,19 +819,15 @@ fn with_a_log_the_accepted_connections_start_at_zero() {
 }
 
 #[test]
-fn only_with_a_log_the_figures_of_all_nginx_say_so() {
-    for (name, scene) in scenes() {
-        let (panels, total) = match scene.config.source {
-            Source::Endpoint => (0, 0),
-            Source::File => (1, 2),
-        };
-        for size in FULL_SIZES {
-            let text = scene.text(size);
-            let context = format!("{name} {size:?}\n{text}");
+fn with_a_log_the_endpoint_changes_nothing() {
+    let mut scene = Scene::file().running(50, 0);
+    let expected: Vec<_> = sizes().map(|size| scene.draw(size)).collect();
 
-            assert_eq!(text.matches("─ all nginx ╯").count(), panels, "{context}");
-            assert_eq!(text.matches("all nginx").count(), total, "{context}");
-        }
+    for status in [Ok(QUIET), Err("connection refused".to_string())] {
+        scene = scene.record(0, Reading::Endpoint(status));
+
+        let drawn: Vec<_> = sizes().map(|size| scene.draw(size)).collect();
+        assert_eq!(drawn, expected);
     }
 }
 
@@ -843,7 +838,7 @@ fn with_a_log_large_figures_fit() {
     for size in FULL_SIZES {
         assert_contains(
             &scene.text(size),
-            &["309M", "1.0M", "accepted 123,291,000,000 this session │"],
+            &["309M", "accepted 123,291,000,000 this session │"],
             &format!("{size:?}"),
         );
     }
@@ -852,8 +847,8 @@ fn with_a_log_large_figures_fit() {
 #[test]
 fn the_problem_of_the_log_is_always_readable() {
     for error in ["log has another format", "log permission denied"] {
-        let started = Scene::file().running(50, 0).log_down(error);
-        let never = Scene::file().log_down(error).paused();
+        let started = Scene::file().running(50, 0).down(error);
+        let never = Scene::file().down(error).paused();
 
         for size in sizes() {
             let context = format!("{error} {size:?}");
@@ -863,26 +858,6 @@ fn the_problem_of_the_log_is_always_readable() {
         for size in FULL_SIZES {
             let expected = [&format!("{error} · "), "12s ago │"];
             assert_contains(&started.text(size), &expected, &format!("{size:?}"));
-        }
-    }
-}
-
-#[test]
-fn a_log_without_endpoint_is_live_and_shows_the_problem() {
-    for error in ["not a stub_status page", "connection refused", "HTTP 503"] {
-        let scene = Scene::file().running(50, 0).down(error);
-        let prefixed = format!("endpoint: {error}");
-
-        for size in sizes() {
-            let expected = ["● LIVE", error];
-            assert_contains(&scene.text(size), &expected, &format!("{size:?}"));
-        }
-        for size in FULL_SIZES {
-            assert_contains(&scene.text(size), &[&prefixed], &format!("{size:?}"));
-        }
-        for size in [(100, 50), (80, 40), (80, 24)] {
-            let detailed = format!("{prefixed} · last reading 12s ago │");
-            assert_contains(&scene.text(size), &[&detailed], &format!("{size:?}"));
         }
     }
 }

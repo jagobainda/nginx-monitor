@@ -9,7 +9,7 @@ Usage: nginx-monitor [OPTIONS]
 
 Options:
       --url URL           stub_status page [default: http://127.0.0.1:8080/nginx_status]
-      --source SOURCE     where requests are read from, endpoint or file [default: endpoint]
+      --source SOURCE     where everything is read from, endpoint or file [default: endpoint]
       --log PATH          log of the file source [default: /var/log/nginx/nginx-monitor.log]
       --interval SECONDS  pause between readings, 0.1 to 3600 [default: 1]
       --sections LIST     sections shown [default: requests,connections,new-connections]

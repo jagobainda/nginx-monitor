@@ -15,6 +15,8 @@ const SEEN_LIMIT: usize = 65_536;
 pub struct Traffic {
     pub requests: u64,
     pub connections: u64,
+    pub finished: u64,
+    pub in_progress: Option<u64>,
 }
 
 pub struct Log {
@@ -243,6 +245,7 @@ mod tests {
         Ok(Traffic {
             requests,
             connections,
+            ..Traffic::default()
         })
     }
 
