@@ -24,7 +24,7 @@ clock: time always arrives as an argument. `ui` only reads state.
 Three threads and one `std::sync::mpsc` channel:
 
 - **Fetch** polls the endpoint, sends the result with the instant it arrived,
-  and sleeps the rest of the interval. One request in flight by construction.
+  and sleeps the whole interval. One request in flight by construction.
 - **Input** blocks on the next terminal event and forwards it.
 - **Main** owns all the state, applies each message and redraws. It also wakes
   up without messages so the age of the last reading stays current.

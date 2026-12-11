@@ -47,11 +47,9 @@ pub fn poll(
 ) -> ! {
     let agent = agent(TIMEOUT);
     loop {
-        let started = Instant::now();
         let result = fetch(&agent, url);
-        let arrived = Instant::now();
-        report(arrived, result);
-        thread::sleep(interval.saturating_sub(arrived - started));
+        report(Instant::now(), result);
+        thread::sleep(interval);
     }
 }
 

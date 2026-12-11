@@ -1,6 +1,8 @@
 use std::{
+    env,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    process::Command,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -236,6 +238,46 @@ fn never_repeats_text_from_the_server() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn ignores_proxies_from_the_environment() {
+    let dead = "http://127.0.0.1:1";
+
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "reads_a_page"])
+        .env("HTTP_PROXY", dead)
+        .env("ALL_PROXY", dead)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+fn polling_waits_a_whole_interval_after_a_slow_answer() {
+    let interval = Duration::from_millis(100);
+    let mut delay = SHORT;
+    let url = serve(move |mut stream| {
+        read_request(&mut stream);
+        thread::sleep(delay);
+        delay = Duration::ZERO;
+        let _ = stream.write_all(ok(PAGE).as_bytes());
+    });
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        poll(&url, interval, |at, _| {
+            let _ = sender.send(at);
+        });
+    });
+
+    let slow = receiver.recv().unwrap();
+    let next = receiver.recv().unwrap();
+    assert!(next - slow >= interval);
 }
 
 #[test]

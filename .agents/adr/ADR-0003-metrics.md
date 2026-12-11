@@ -16,6 +16,9 @@ changes it: the answer already counts the monitor's own connection and request.
   from the active and writing connections.
 - A rate is the increase divided by the time measured between the arrival of
   two consecutive valid readings.
+- The interval is the pause between an answer and the next request, so a
+  reading never spans less than one interval. Subtracting the time of the
+  request would divide the increase after a slow answer by almost nothing.
 - The first reading only sets a baseline. A failed poll or a counter going
   backwards discards it, because it is unknown how many own requests nginx
   counted or nginx has restarted. The next reading sets a new one.
