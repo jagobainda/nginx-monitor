@@ -30,7 +30,7 @@ wide, 50×60 tall, 30×8 compact.
 │ figures, graph,    ││ figures, graph,   │
 │ R / W / W bars     ││ dropped           │
 ╰────────────────────╯╰───────────────────╯
-╭ totals ─────────────────────────────────╮  3 rows
+╭ totals ─────────────────────────────────╮  3 rows, 4 below 66 columns
 ╰─────────────────────────────────────────╯
  q quit   space pause                        1 row
 ```

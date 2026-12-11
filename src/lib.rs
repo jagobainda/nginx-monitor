@@ -4,3 +4,4 @@ pub mod graph;
 pub mod metrics;
 pub mod palette;
 pub mod status;
+pub mod ui;
