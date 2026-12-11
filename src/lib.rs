@@ -1,4 +1,5 @@
 pub mod args;
+pub mod config;
 pub mod fetch;
 pub mod graph;
 pub mod log;

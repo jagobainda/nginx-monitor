@@ -2,6 +2,7 @@ use std::{
     env,
     io::{self, IsTerminal, stdout},
     panic,
+    path::Path,
     process::{self, ExitCode},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -10,6 +11,7 @@ use std::{
 
 use nginx_monitor::{
     args::{self, Command, Config},
+    config,
     fetch::{self, Change},
     metrics::Metrics,
     palette::{self, Palette},
@@ -51,8 +53,14 @@ impl Escape {
 }
 
 fn main() -> ExitCode {
+    let settings = config::path(variable);
+    let mut config = Config::default();
+    if let Some(path) = &settings {
+        config::load(path, &mut config);
+    }
     let args = env::args_os().skip(1);
-    let config = match args::parse(args.map(|arg| arg.to_string_lossy().into_owned())) {
+    let args = args.map(|arg| arg.to_string_lossy().into_owned());
+    let config = match args::parse(config, args) {
         Ok(Command::Run(config)) => config,
         Ok(Command::Help) => {
             print!("{}", args::HELP);
@@ -71,7 +79,7 @@ fn main() -> ExitCode {
         eprintln!("nginx-monitor: standard output is not a terminal");
         return ExitCode::FAILURE;
     }
-    let result = start().and_then(|mut terminal| run(&mut terminal, config));
+    let result = start().and_then(|mut terminal| run(&mut terminal, config, settings.as_deref()));
     restore();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -80,6 +88,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn variable(name: &str) -> Option<String> {
+    env::var(name).ok()
 }
 
 fn start() -> io::Result<DefaultTerminal> {
@@ -110,8 +122,12 @@ fn restore() {
     let _ = execute!(stdout(), Show);
 }
 
-fn run(terminal: &mut DefaultTerminal, mut config: Config) -> io::Result<()> {
-    let palette = Palette::new(palette::detect(config.color, |name| env::var(name).ok()));
+fn run(
+    terminal: &mut DefaultTerminal,
+    mut config: Config,
+    settings: Option<&Path>,
+) -> io::Result<()> {
+    let palette = Palette::new(palette::detect(config.color, variable));
     let (messages, changes) = listen(&config);
     let mut metrics = Metrics::default();
     let mut frozen: Option<(Metrics, Instant)> = None;
@@ -155,6 +171,10 @@ fn run(terminal: &mut DefaultTerminal, mut config: Config) -> io::Result<()> {
                             if let Some(interval) = next_interval(code, config.interval) {
                                 config.interval = interval;
                                 let _ = changes.send(Change::Interval(interval));
+                                if let Some(path) = settings {
+                                    let value = args::format_interval(interval);
+                                    let _ = config::save(path, "interval", &value);
+                                }
                             }
                         }
                     }

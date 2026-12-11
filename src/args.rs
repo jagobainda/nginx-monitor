@@ -39,6 +39,28 @@ pub struct Config {
     pub color: ColorChoice,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:8080/nginx_status".to_string(),
+            interval: Duration::from_secs(1),
+            color: ColorChoice::Auto,
+        }
+    }
+}
+
+impl Config {
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match name {
+            "url" => self.url = parse_url(value)?,
+            "interval" => self.interval = parse_interval(value)?,
+            "color" => self.color = parse_color(value)?,
+            _ => return Err("unknown argument, see --help".to_string()),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Run(Config),
@@ -46,12 +68,10 @@ pub enum Command {
     Version,
 }
 
-pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut config = Config {
-        url: "http://127.0.0.1:8080/nginx_status".to_string(),
-        interval: Duration::from_secs(1),
-        color: ColorChoice::Auto,
-    };
+pub fn parse(
+    mut config: Config,
+    mut args: impl Iterator<Item = String>,
+) -> Result<Command, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
@@ -62,12 +82,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
             Some((name, value)) => (name, value.to_string()),
             None => (arg.as_str(), args.next().unwrap_or_default()),
         };
-        match name {
-            "--url" => config.url = parse_url(value)?,
-            "--interval" => config.interval = parse_interval(&value)?,
-            "--color" => config.color = parse_color(&value)?,
-            _ => return Err("unknown argument, see --help".to_string()),
-        }
+        config.set(name.strip_prefix("--").unwrap_or_default(), &value)?;
     }
     Ok(Command::Run(config))
 }
@@ -82,9 +97,13 @@ pub fn longer(interval: Duration) -> Option<Duration> {
     steps.into_iter().find(|step| *step > interval)
 }
 
-fn parse_url(value: String) -> Result<String, String> {
-    if is_valid_url(&value) {
-        Ok(value)
+pub fn format_interval(interval: Duration) -> String {
+    interval.as_secs_f64().to_string()
+}
+
+fn parse_url(value: &str) -> Result<String, String> {
+    if is_valid_url(value) {
+        Ok(value.to_string())
     } else {
         Err("--url must be an http:// URL without credentials".to_string())
     }
@@ -128,7 +147,7 @@ mod tests {
     use super::*;
 
     fn parse_all(args: &[&str]) -> Result<Command, String> {
-        parse(args.iter().map(|arg| arg.to_string()))
+        parse(Config::default(), args.iter().map(|arg| arg.to_string()))
     }
 
     fn config(args: &[&str]) -> Config {
@@ -147,6 +166,47 @@ mod tests {
         };
 
         assert_eq!(config(&[]), expected);
+    }
+
+    #[test]
+    fn arguments_prevail_over_the_given_config() {
+        let mut given = Config::default();
+        given.set("interval", "5").unwrap();
+        given.set("color", "256").unwrap();
+
+        let args = ["--interval=2".to_string()];
+        let Ok(Command::Run(config)) = parse(given, args.into_iter()) else {
+            panic!("not a config");
+        };
+
+        assert_eq!(config.interval, Duration::from_secs(2));
+        assert_eq!(config.color, ColorChoice::Ansi256);
+    }
+
+    #[test]
+    fn a_bad_value_changes_nothing() {
+        let mut config = Config::default();
+
+        for (name, value) in [("interval", "0"), ("color", "red"), ("--interval", "5")] {
+            assert!(config.set(name, value).is_err(), "{name}");
+        }
+
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn an_interval_is_read_back_from_its_text() {
+        for (milliseconds, text) in [
+            (100, "0.1"),
+            (1000, "1"),
+            (2500, "2.5"),
+            (3_600_000, "3600"),
+        ] {
+            let interval = Duration::from_millis(milliseconds);
+
+            assert_eq!(format_interval(interval), text);
+            assert_eq!(parse_interval(text), Ok(interval));
+        }
     }
 
     #[test]
@@ -253,6 +313,9 @@ mod tests {
         for args in [
             &["--secret"][..],
             &["--secret=secret"],
+            &["url=http://secret/"],
+            &["----url=http://secret/"],
+            &["--", "secret"],
             &["secret"],
             &["--help=secret"],
             &["--url"],
