@@ -1,0 +1,265 @@
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use nginx_monitor::{
+    fetch::{agent, fetch, poll},
+    status::Status,
+};
+
+const PAGE: &str = "Active connections: 2 \n\
+    server accepts handled requests\n \
+    10 9 30 \n\
+    Reading: 0 Writing: 1 Waiting: 1 \n";
+
+const STATUS: Status = Status {
+    active: 2,
+    accepts: 10,
+    handled: 9,
+    requests: 30,
+    reading: 0,
+    writing: 1,
+    waiting: 1,
+};
+
+const SHORT: Duration = Duration::from_millis(300);
+const LONG: Duration = Duration::from_secs(10);
+
+fn serve(mut handle: impl FnMut(TcpStream) + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = url_of(&listener);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            handle(stream.unwrap());
+        }
+    });
+    url
+}
+
+fn url_of(listener: &TcpListener) -> String {
+    format!("http://{}/nginx_status", listener.local_addr().unwrap())
+}
+
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+        request.push(byte[0]);
+    }
+    String::from_utf8(request).unwrap()
+}
+
+fn answer(response: impl AsRef<[u8]>) -> Result<Status, String> {
+    let response = response.as_ref().to_vec();
+    let url = serve(move |mut stream| {
+        read_request(&mut stream);
+        let _ = stream.write_all(&response);
+    });
+    fetch(&agent(LONG), &url)
+}
+
+fn answer_repeating(start: &'static str, repeated: &'static str) -> Result<Status, String> {
+    let url = serve(move |mut stream| {
+        read_request(&mut stream);
+        let _ = stream.write_all(start.as_bytes());
+        while stream.write_all(repeated.as_bytes()).is_ok() {}
+    });
+    fetch(&agent(LONG), &url)
+}
+
+fn ok(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn error(text: &str) -> Result<Status, String> {
+    Err(text.to_string())
+}
+
+fn assert_times_out(url: &str) {
+    let started = Instant::now();
+
+    let result = fetch(&agent(SHORT), url);
+
+    assert_eq!(result, error("timed out"));
+    assert!(started.elapsed() < LONG);
+}
+
+#[test]
+fn reads_a_page() {
+    assert_eq!(answer(ok(PAGE)), Ok(STATUS));
+}
+
+#[test]
+fn reads_a_page_without_length() {
+    assert_eq!(answer(format!("HTTP/1.1 200 OK\r\n\r\n{PAGE}")), Ok(STATUS));
+}
+
+#[test]
+fn asks_to_close_the_connection() {
+    let (sender, receiver) = mpsc::channel();
+    let url = serve(move |mut stream| {
+        sender.send(read_request(&mut stream)).unwrap();
+        stream.write_all(ok(PAGE).as_bytes()).unwrap();
+    });
+
+    fetch(&agent(LONG), &url).unwrap();
+
+    let request = receiver.recv().unwrap().to_lowercase();
+    assert!(request.starts_with("get /nginx_status http/1.1\r\n"));
+    assert!(request.contains("\r\nconnection: close\r\n"));
+}
+
+#[test]
+fn reports_the_http_status() {
+    for code in [204, 403, 404, 500, 503] {
+        let response = format!("HTTP/1.1 {code} Reason\r\ncontent-length: 0\r\n\r\n");
+
+        assert_eq!(answer(response), error(&format!("HTTP {code}")));
+    }
+}
+
+#[test]
+fn does_not_follow_redirects() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let location = url_of(&target);
+
+    let result = answer(format!(
+        "HTTP/1.1 301 Moved\r\nlocation: {location}\r\ncontent-length: 0\r\n\r\n"
+    ));
+
+    assert_eq!(result, error("HTTP 301"));
+    assert!(target.accept().is_err());
+}
+
+#[test]
+fn rejects_a_big_body() {
+    let padded = format!("{PAGE}{}", " ".repeat(4096));
+
+    assert_eq!(answer(ok(&padded)), error("response too large"));
+}
+
+#[test]
+fn rejects_an_endless_body() {
+    let result = answer_repeating("HTTP/1.1 200 OK\r\n\r\n", " ");
+
+    assert_eq!(result, error("response too large"));
+}
+
+#[test]
+fn rejects_an_endless_chunked_body() {
+    let result = answer_repeating(
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n",
+        "1\r\n \r\n",
+    );
+
+    assert_eq!(result, error("response too large"));
+}
+
+#[test]
+fn rejects_endless_headers() {
+    let result = answer_repeating("HTTP/1.1 200 OK\r\n", "name: value\r\n");
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn times_out_without_an_answer() {
+    let url = serve(|mut stream| {
+        read_request(&mut stream);
+        let _ = stream.read(&mut [0]);
+    });
+
+    assert_times_out(&url);
+}
+
+#[test]
+fn times_out_with_a_slow_drip() {
+    for start in ["HTTP/1.1 200 OK\r\n\r\n", "HTTP/1.1 200 OK\r\nname: "] {
+        let url = serve(move |mut stream| {
+            read_request(&mut stream);
+            let _ = stream.write_all(start.as_bytes());
+            while stream.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        assert_times_out(&url);
+    }
+}
+
+#[test]
+fn reports_a_refused_connection() {
+    let result = fetch(&agent(LONG), "http://127.0.0.1:1/");
+
+    assert_eq!(result, error("connection refused"));
+}
+
+#[test]
+fn rejects_other_pages() {
+    for body in [
+        "",
+        "<html><body>Welcome to nginx!</body></html>",
+        "\x1b]0;x\x07",
+        &PAGE.replace("30", "99999999999999999999"),
+    ] {
+        assert_eq!(answer(ok(body)), error("not a stub_status page"));
+    }
+    assert_eq!(
+        answer(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n\xff\xfe"),
+        error("not a stub_status page")
+    );
+}
+
+#[test]
+fn never_repeats_text_from_the_server() {
+    for response in [
+        "",
+        "\x1b]0;x\x07",
+        "HTTP/1.1 403 \x1b]0;x\x07\r\ncontent-length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\x1b]0;x\x07: 1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-length: \x1b]0;x\x07\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-length: 900\r\n\r\n\x1b]0;x\x07",
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n\x1b]0;x\x07\r\n",
+    ] {
+        let error = answer(response).unwrap_err();
+
+        assert!(
+            ["request failed", "HTTP 403"].contains(&error.as_str()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn polling_survives_failures() {
+    let mut answers = 0;
+    let url = serve(move |mut stream| {
+        read_request(&mut stream);
+        answers += 1;
+        let response = match answers {
+            2 => "HTTP/1.1 503 Reason\r\ncontent-length: 0\r\n\r\n".to_string(),
+            _ => ok(PAGE),
+        };
+        let _ = stream.write_all(response.as_bytes());
+    });
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        poll(&url, Duration::from_millis(50), |at, result| {
+            let _ = sender.send((at, result));
+        });
+    });
+
+    let readings: Vec<_> = receiver.iter().take(3).collect();
+    let (instants, results): (Vec<_>, Vec<_>) = readings.into_iter().unzip();
+    assert_eq!(results, [Ok(STATUS), error("HTTP 503"), Ok(STATUS)]);
+    assert!(instants.is_sorted());
+}
