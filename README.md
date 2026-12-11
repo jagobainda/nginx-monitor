@@ -123,7 +123,7 @@ if ($uri = /_nginx_monitor_start) { break; }
 location = /_nginx_monitor_start {
     internal;
     log_subrequest on;
-    access_log /var/log/nginx/nginx-monitor.log nginx_monitor_start if=$nginx_monitor_log;
+    access_log /var/log/nginx/nginx-monitor.log nginx_monitor_start if=$nginx_monitor_now;
     return 204;
 }
 ```
@@ -147,13 +147,14 @@ Then check it and reload nginx as above. Some details matter:
   it requests start and never end.
 - The `set` must be in the `location` that serves the file, and repeated in the
   ones nested in it: it decides with the path of the request before the `mirror`
-  changes it.
+  changes it. The start is written only after it, so asking for
+  `/_nginx_monitor_start` from outside writes nothing.
 - Do not add `buffer`, which delays the lines.
 - Your user must be able to read the log, usually by being in the `adm` group.
 
-The monitor must run on the machine of nginx, not in a container: it forgets the
-requests of a worker that is no longer running, and those that started more than
-24 hours ago.
+The monitor must run on the machine of nginx, and neither of them in a container:
+it forgets the requests of a worker that is no longer running, and those that
+started more than 24 hours ago.
 
 ### Without the requests in progress
 

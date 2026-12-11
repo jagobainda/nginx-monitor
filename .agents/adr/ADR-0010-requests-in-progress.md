@@ -59,7 +59,7 @@ request.
 
 ## Consequences
 
-The monitor must run on the machine of nginx and outside of containers, as it
-did to read the log. A location that writes the start and not the end, for
+The monitor must run on the machine of nginx, and neither of them in a
+container. A location that writes the start and not the end, for
 example because it has another `access_log`, shows requests that ended up to
 24 hours ago. Two formats mixed in one log make the panel come and go.
