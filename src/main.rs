@@ -192,6 +192,13 @@ impl App {
         ControlFlow::Continue(())
     }
 
+    fn escape(&mut self) -> ControlFlow<()> {
+        match self.menu.take() {
+            Some(_) => ControlFlow::Continue(()),
+            None => ControlFlow::Break(()),
+        }
+    }
+
     fn toggle_section(&mut self, section: Section) {
         let before = self.config.sections;
         self.config.sections.toggle(section);
@@ -254,7 +261,7 @@ fn run(
         }
         if escape.left(Instant::now()) == Some(Duration::ZERO) {
             escape = Escape::default();
-            if app.menu.take().is_none() {
+            if app.escape().is_break() {
                 return Ok(());
             }
         }
@@ -510,6 +517,16 @@ mod tests {
     }
 
     #[test]
+    fn escape_closes_the_menu_and_then_quits() {
+        let (mut app, _changes) = app();
+        let _ = press(&mut app, &[MENU]);
+
+        assert!(app.escape().is_continue());
+        assert!(app.menu.is_none());
+        assert!(app.escape().is_break());
+    }
+
+    #[test]
     fn each_change_saves_only_its_line() {
         let root = env::temp_dir().join(format!("nginx-monitor-app-{}", process::id()));
         let path = root.join("config");
@@ -522,8 +539,6 @@ mod tests {
         assert_eq!(saved(), "");
         let _ = press(&mut app, &[KeyCode::Left]);
         assert_eq!(saved(), "interval=0.5\n");
-        let _ = press(&mut app, &TO_SOURCE);
-        let _ = press(&mut app, &[MENU]);
         let _ = press(&mut app, &TO_SOURCE[1..]);
         let _ = press(&mut app, &[SPACE]);
         assert_eq!(saved(), "interval=0.5\nsource=file\n");
