@@ -22,8 +22,9 @@ $msec $connection - $request_id $pid
 
 In progress are the requests that have started and not ended.
 
-In the configuration of nginx of the README, the subrequest shares its variables
-with the request. That is why:
+In the configuration of nginx of
+[docs/selected-paths.md](../../docs/selected-paths.md), the subrequest shares
+its variables with the request. That is why:
 
 - a `set` keeps the decision of the `map` before the path changes, and the start
   is only written after it: asking for that location from outside selects its
